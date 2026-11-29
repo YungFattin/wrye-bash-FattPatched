@@ -39,6 +39,7 @@ from zlib import crc32
 
 from . import DataStore, InstallerConverter, ModInfos, common_image_exts, \
     best_ini_files, data_tracking_stores
+from . import state_sync
 from .. import archives, bass, bolt, bush, env
 from ..archives import compress7z, defaultExt, extract7z, list_archive, \
     readExts
@@ -171,6 +172,11 @@ class Installer(ListInfo):
     skipExts = frozenset([*readExts, '.exe', '.py', '.pyc', '.db', '.ace',
         '.tgz', '.tar', '.gz', '.bz2', '.omod', '.fomod', '.tb2', '.lzma',
         '.manifest', '.ckm', '.vortex_backup', '.ghost'])
+    # BBC Edition: named files (lower case, file name only, any folder) that
+    # are let past skipExts. Everything else in skipExts stays blocked.
+    skip_ext_exempt_names = frozenset({
+        'crashloggerhelper.exe', # Crash Logger's helper, sits beside its DLL
+    })
     commonlyEditedExts = {'.cfg', '.ini', '.modgroups', '.toml', '.txt',
                           '.xml'}
     #--Regular game directories - needs update after bush.game has been set
@@ -704,21 +710,12 @@ class Installer(ListInfo):
         badDlls = Installer.badDlls(force_recalc)
         def __skipExecutable(checkOBSE, fileLower, full, archiveRoot, dll_size,
                              crc, exeDir):
-            if not fileLower.startswith(exeDir): return True
-            if fileLower in badDlls and [archiveRoot, dll_size, crc] in \
-                    badDlls[fileLower]: return True
-            if not checkOBSE or fileLower in goodDlls and [archiveRoot,
-                dll_size, crc] in goodDlls[fileLower]: return False
-            message = Installer._dllMsg(fileLower, full, archiveRoot,
-                                        badDlls, goodDlls)
-            ##: was balt.Link.Frame <=> None?
-            if not ask_yes(None, message, _('Executable Binary Warning')):
-                badDlls[fileLower].append([archiveRoot, dll_size, crc])
-                bass.settings[u'bash.installers.badDlls'] = Installer._badDlls
-                return True
-            goodDlls[fileLower].append([archiveRoot, dll_size, crc])
-            bass.settings[u'bash.installers.goodDlls'] = Installer._goodDlls
-            return False
+            # BBC Edition: the "Executable Binary Warning" (ask before installing
+            # a .dll/.asi/.jar) is removed, and so are the remembered yes/no
+            # answers. Executables install silently when they sit in their
+            # proper folder (e.g. Data\OBSE\Plugins); the only rule left is
+            # that ones in any other folder are skipped.
+            return not fileLower.startswith(exeDir)
         if bush.game.Se.se_abbrev:
             _obse = partial(__skipExecutable,
                     exeDir=(bush.game.Se.plugin_dir.lower() + os_sep))
@@ -836,6 +833,9 @@ class Installer(ListInfo):
         #--Scan over fileSizeCrcs
         root_path = self.extras_dict.get(u'root_path', u'')
         rootIdex = len(root_path)
+        # BBC Edition: hidden files = {dest path: (size, crc)} in extras_dict
+        hidden_lower = {h.lower() for h in
+                        self.extras_dict.get('hidden_files', ())}
         fm_active = self.extras_dict.get(u'fomod_active', False)
         fm_dict = self.extras_dict.get('fomod_dict_v2', {})
         module_config = os.path.join(u'fomod', u'moduleconfig.xml')
@@ -969,7 +969,8 @@ class Installer(ListInfo):
                 elif hasExtraData and rootLower and rootLower in dataDirsMinus:
                     skipDirFilesAdd(full)
                     continue
-                elif fileExt in __skip_exts:
+                elif fileExt in __skip_exts and os.path.basename(
+                        fileLower) not in Installer.skip_ext_exempt_names:
                     skipExtFilesAdd(full)
                     continue
                 #--Remap docs, strings
@@ -980,6 +981,10 @@ class Installer(ListInfo):
                 if fileExt in commonlyEditedExts:
                     ##: will track all the txt files in Docs/
                     InstallersData.track(bass.dirs['mods'].join(dest))
+                # BBC Edition: files the user "hid" (like MO2's hide) are not
+                # installed; the package itself is not touched
+                if hidden_lower and dest.lower() in hidden_lower:
+                    continue
                 #--Save
                 data_sizeCrc[dest] = (cached_size, crc)
                 dest_src[dest] = full
@@ -1889,7 +1894,22 @@ class InstallerProject(_InstallerPackage):
 
 def _bain_op(func):
     """Common refresh logic of InstallerData methods that perform BAIN
-    operations."""
+    operations. Holds the action lock (so another program, e.g. OIM+, does
+    not change the Data folder at the same time) and saves the BAIN state
+    right after the operation (so other programs see it at once)."""
+    inner = _bain_op_inner(func)
+    @wraps(func)
+    def _locked(self: InstallersData, *args, **kwargs):
+        with state_sync.ActionLock(self.bash_dir.s, who='Wrye Bash'):
+            self.op_depth += 1
+            try:
+                result = inner(self, *args, **kwargs)
+            finally:
+                self.op_depth -= 1
+                self.persist_shared_state() # even if cancelled half way
+    return _locked
+
+def _bain_op_inner(func):
     @wraps(func)
     def _modify_data_dir(self: InstallersData, *args, **kwargs):
         if args and args[0] is None:
@@ -2123,6 +2143,7 @@ class InstallersData(DataStore):
         pickl_data = self.dictFile.pickled_data
         pickl_data.pop('crc_installer', None) # remove unused dict
         self.converters_data.load()
+        self._synced_token = self._dat_token()
         self._data = pickl_data.get(u'installers', {})
         if not isinstance(self._data, bolt.FNDict):
             self._data = forward_compat_path_to_fn(self._data)
@@ -2154,6 +2175,98 @@ class InstallersData(DataStore):
             self.dictFile.save()
             self.converters_data.save()
             self.hasChanged = False
+            self._synced_token = self._dat_token() # our own save
+
+    # Sharing the state with other programs (OIM+) ----------------------------
+    # Installers.dat is read once at boot, so a second program changing it
+    # was never noticed and was overwritten when we saved. These methods let
+    # us notice (external_change), adopt (sync_external) and publish
+    # (persist_shared_state) changes.
+    _synced_token = None   # token of Installers.dat when we last loaded/saved
+    op_depth = 0           # > 0 while a BAIN operation is running
+    # user-controlled package state - what other programs may change. The
+    # rest of the pickled attributes are derived from the package files
+    _SHARED_ATTRS = ('order', 'group', 'is_active', 'subActives', 'espmNots',
+                     'comments', 'overrideSkips', 'skipVoices', 'hasExtraData',
+                     'skipRefresh', 'dirty_sizeCrc', 'extras_dict', '_remaps')
+    _RECALC_ATTRS = {'subActives', 'espmNots', 'overrideSkips', 'skipVoices',
+                     'hasExtraData', 'skipRefresh', '_remaps', 'extras_dict'}
+
+    def _dat_token(self):
+        return state_sync.token(self.bash_dir.join('Installers.dat').s)
+
+    def external_change(self):
+        """True if another program saved Installers.dat after we last loaded
+        or saved it."""
+        return self.dat_loaded and self._dat_token() != self._synced_token
+
+    def sync_from_disk(self) -> set:
+        """Copy the user-controlled package state saved by another program
+        into our packages. Returns the names of the changed packages. Packages
+        that only exist in the file are left to the folder scan."""
+        token_then = self._dat_token()
+        pd = bolt.PickleDict(self.bash_dir.join('Installers.dat'),
+                             readOnly=True)
+        if not pd.load():
+            return set()
+        disk = pd.pickled_data.get('installers', {})
+        if not isinstance(disk, bolt.FNDict):
+            disk = forward_compat_path_to_fn(disk)
+        changed = set()
+        for fn, dinst in disk.items():
+            cur = self._data.get(fn)
+            if cur is None:
+                if getattr(dinst, 'is_marker', False): # a new group heading
+                    self._data[fn] = dinst
+                    dinst.fn_key = fn
+                    changed.add(fn)
+                continue
+            recalc = False
+            for attr in self._SHARED_ATTRS:
+                try:
+                    new = getattr(dinst, attr)
+                except AttributeError:
+                    continue
+                if getattr(cur, attr, None) != new:
+                    setattr(cur, attr, new)
+                    changed.add(fn)
+                    recalc |= attr in self._RECALC_ATTRS
+            if recalc and not cur.is_marker:
+                cur.refreshDataSizeCrc() # what it installs depends on these
+        for fn in [k for k, v in self._data.items() if v.is_marker and
+                   k not in disk and k != self._last_key]:
+            del self._data[fn] # a group heading deleted elsewhere
+            changed.add(fn)
+        self._synced_token = token_then
+        return changed
+
+    def sync_external(self) -> set:
+        """Adopt everything another program changed: package state, the
+        'installer' column of the mods/inis/bsas tables and the Data folder.
+        Returns the names of the changed packages."""
+        from . import modInfos, iniInfos, bsaInfos
+        changed = self.sync_from_disk()
+        try:
+            state_sync.sync_installer_props_from_disk(
+                [modInfos, iniInfos, bsaInfos])
+        except Exception: # ownership display only - never block the sync
+            bolt.deprint('Could not sync the installer column',
+                         traceback=True)
+        self.irefresh(False, what='DONS') # refreshOrder, Data folder, status
+        return changed
+
+    def persist_shared_state(self):
+        """Save Installers.dat and our 'installer' column right now, so that
+        another program sees what we just did."""
+        from . import modInfos, iniInfos, bsaInfos
+        self.hasChanged = True
+        self.save_pickle()
+        try:
+            state_sync.merge_installer_props_to_disk(
+                [modInfos, iniInfos, bsaInfos])
+        except Exception:
+            bolt.deprint('Could not save the installer column',
+                         traceback=True)
 
     def rename_operation(self, info_new_name, *, store_refr=None, **kwargs):
         """Rename installer and update store_refr if owned files need be
@@ -2399,7 +2512,8 @@ class InstallersData(DataStore):
                     if rpFile.lower() in non_ghosts: # limbo ghosts skip them
                         continue
                     low = rpFile[rpFile.rfind('.'):].lower()
-                if low in Installer.skipExts: continue
+                if low in Installer.skipExts and rpFile.lower() not in \
+                        Installer.skip_ext_exempt_names: continue
                 try:
                     modInfo = modInfos[rpFile] # modInfos MUST BE UPDATED
                     non_ghosts.add(rpFile.lower())

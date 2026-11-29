@@ -424,8 +424,11 @@ class UIListCtrl(WithMouseEvents, WithCharEvents):
             g_item.SetImage(icon_index)
         g_item.SetTextColour(df.text_key.to_rgba_tuple())
         g_item.SetBackgroundColour(df.back_key.to_rgba_tuple())
-        g_item.SetFont(_style_font(g_item.GetFont(), strong=df.bold,
-                                   slant=df.italics, underline=df.underline))
+        # XL Fonts: wx.ListItem.GetFont() can return a default item font
+        # instead of the larger font assigned to the list - base every row
+        # on the list's font, then apply its item styling.
+        g_item.SetFont(_style_font(self._native_widget.GetFont(),
+            strong=df.bold, slant=df.italics, underline=df.underline))
         if insert: # associate our internal id with this item/row
             i = self.__id(item)
             g_item.SetData(i)

@@ -33,8 +33,37 @@ from typing import Self, get_type_hints
 import wx as _wx
 import wx.lib.newevent as _newevent
 
+from . import dark_theme as _dark_theme
 from .events import EventHandler, null_processor
 from ..exception import GuiError
+
+# Wrye Bash XL: global GUI font minimum, in points. Set to 1.0 to disable.
+# This applies to wx.Window-derived controls throughout the GUI (lists,
+# text fields, labels, panes, dialogs), not to operating-system-owned menus.
+WB_FONT_SCALE = 1.10
+
+
+def _apply_wb_font_scale(widget):
+    """Enlarge native control fonts without repeatedly scaling inherited fonts.
+
+    wxPython child windows commonly inherit the parent's font. Multiplying
+    each child's inherited size would cause exponential scaling; instead,
+    establish a minimum from the unmodified system GUI font.
+    """
+    if WB_FONT_SCALE <= 1.0 or not isinstance(widget, _wx.Window):
+        return
+    current = widget.GetFont()
+    if not current.IsOk():
+        return
+    system_font = _wx.SystemSettings.GetFont(_wx.SYS_DEFAULT_GUI_FONT)
+    base_points = system_font.GetPointSize()
+    if base_points <= 0:
+        return
+    target_points = max(1, round(base_points * WB_FONT_SCALE))
+    if current.GetPointSize() < target_points:
+        adjusted = _wx.Font(current)  # Preserve weight, style and font family
+        adjusted.SetPointSize(target_points)
+        widget.SetFont(adjusted)
 
 # Utilities -------------------------------------------------------------------
 @functools.cache
@@ -141,6 +170,8 @@ class AObject:
         if parent is not _no_parent:
             args = self._resolve(parent), *args
         widget = wx_widget_type(*args, **kwargs)
+        _apply_wb_font_scale(widget)
+        _dark_theme.style_widget(widget) # BBC: themed dark mode
         if isinstance(self, Lazy):
             self._cached_widget = widget
         else:

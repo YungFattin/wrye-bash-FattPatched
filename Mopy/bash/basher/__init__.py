@@ -81,7 +81,8 @@ from ..gui import CENTER, BusyCursor, Button, CancelButton, CenteredSplash, \
     CheckListBox, Color, CopyOrMovePopup, DateAndTimeDialog, DropDown, \
     EventResult, FileOpen, GlobalMenu, HLayout, Label, LayoutOptions, \
     ListBox, Links, MultiChoicePopup, PanelWin, Picture, PureImageButton, \
-    RadioButton, SaveButton, Splitter, Stretch, TabbedPanel, TextArea, \
+    RadioButton, SaveButton, SearchBar, Splitter, Stretch, TabbedPanel, \
+    TextArea, \
     DnDNotebook, TextField, VLayout, WindowFrame, WithMouseEvents, \
     get_shift_down, read_files_from_clipboard_cb, showError, askYes, \
     showWarning, askWarning, showOk, BmpFromStream, init_image_resources, \
@@ -268,6 +269,9 @@ class BashTab(_DetailsViewMixin, SashUIListPanel):
     _details_panel_type = None # type: type
     defaultSashPos = 512
     minimumSize = 256
+    # Set to a hint string to get a search bar above the list (display filter,
+    # see UIList.set_search_text)
+    _search_hint = None
 
     def __init__(self, parent, isVertical=True):
         super(BashTab, self).__init__(parent, isVertical)
@@ -275,8 +279,19 @@ class BashTab(_DetailsViewMixin, SashUIListPanel):
         #--Layout
         HLayout(item_expand=True, item_weight=1,
                 items=[self.detailsPanel]).apply_to(self.right)
-        HLayout(item_expand=True, item_weight=2,
-                items=[self.uiList]).apply_to(self.left)
+        if self._search_hint:
+            self._search_bar = SearchBar(self.left, hint=self._search_hint)
+            self._search_bar.on_text_changed.subscribe(self._on_search_text)
+            VLayout(spacing=4, item_expand=True, items=[
+                self._search_bar,
+                (self.uiList, LayoutOptions(weight=1)),
+            ]).apply_to(self.left)
+        else:
+            HLayout(item_expand=True, item_weight=2,
+                    items=[self.uiList]).apply_to(self.left)
+
+    def _on_search_text(self, search_text):
+        self.uiList.set_search_text(search_text)
 
 #------------------------------------------------------------------------------
 class _ModsUIList(UIList):
@@ -948,7 +963,11 @@ class ModList(_ModsUIList):
     def dndAllow(self):
         msg = u''
         continue_key = u'bash.mods.dnd.column.continue'
-        if self.sort_column not in self._dndColumns:
+        if self._search_text:
+            msg = _('Reordering is disabled while a search filter is '
+                    'active. Clear the search first.')
+            continue_key = 'bash.search.dnd.continue'
+        elif self.sort_column not in self._dndColumns:
             msg = _(u'Reordering mods is only allowed when they are sorted '
                     u'by Load Order.')
         else:
@@ -1909,6 +1928,7 @@ class INIPanel(BashTab):
 #------------------------------------------------------------------------------
 class ModPanel(BashTab):
     keyPrefix = u'bash.mods'
+    _search_hint = _('Search Mods')
     _ui_list_type = ModList
     _details_panel_type = ModDetails
 
@@ -2194,7 +2214,7 @@ class InstallersList(UIList):
     #--Labels
     labels = {
         # Special handling to allow ==Last== to be shown translated to the user
-        'Package': lambda self, p: _localized_last if p == '==Last==' else p,
+        'Package': lambda self, p: self._wb_label(p),
         'Order':    _ask_info('order', wrap=str),
         'Modified': _ask_info('ftime', wrap=format_date),
         'Size':     _ask_info('size_string', ()),
@@ -2206,6 +2226,97 @@ class InstallersList(UIList):
     #--GUI
     status_color = {-20: 'grey', -10: 'red', 0: 'white', 10: 'orange',
                     20: 'yellow', 30: 'green'}
+
+    # XL Groups: existing BAIN markers act as one-level collapse headers.
+    # This is display-only: no InstallerData entries or install orders are
+    # changed by hiding rows. Double-click a marker to toggle it.
+    _collapsed_setting = 'bash.installers.xl_collapsed_markers'
+
+    def __init__(self, *args, **kwargs):
+        gui_settings = kwargs['ui_settings']
+        self._wb_collapsed_markers = set(gui_settings.get(
+            self._collapsed_setting, ()))
+        super().__init__(*args, **kwargs)
+
+    def _wb_label(self, key):
+        if key == '==Last==':
+            return _localized_last
+        if self.data_store[key].is_marker:
+            return ('▸ ' if str(key) in self._wb_collapsed_markers
+                    else '▾ ') + str(key)
+        return key
+
+    def _wb_visible_packages(self):
+        """Return visible keys using the *real* BAIN installation order."""
+        if self._search_text: # search results ignore the collapsed groups
+            return [k for k in self.data_store.sorted_keys()
+                    if self._search_match(k)]
+        visible = []
+        skip_children = False
+        for key in self.data_store.sorted_keys():
+            if self.data_store[key].is_marker:
+                visible.append(key)
+                skip_children = str(key) in self._wb_collapsed_markers
+            elif not skip_children:
+                visible.append(key)
+        return visible
+
+    def populate_items(self):
+        """Fill the list from visible keys, never deleting hidden packages."""
+        cols = self.allowed_cols
+        with self.pause_drawing():
+            self.mouseTexts.clear()
+            visible = set(self._wb_visible_packages())
+            kwargs = self._cache_rui_structs()
+            index = 0
+            while index < self.item_count:
+                item = self.GetItem(index)
+                if item not in visible:
+                    self._wb_list_ctrl().RemoveItemAt(index)
+                else:
+                    UIList.PopulateItem(self, index, allow_cols=cols, **kwargs)
+                    visible.discard(item)
+                    index += 1
+            for item in visible:
+                UIList.PopulateItem(self, None, item, allow_cols=cols,
+                                    **kwargs)
+            self.SortItems()
+            self.autosizeColumns()
+
+    def _wb_list_ctrl(self):
+        # UIList intentionally keeps this attribute private. This accessor
+        # isolates the otherwise unavoidable internal API dependency.
+        return self._UIList__gList
+
+    def PopulateItem(self, item_dex, item=None, allow_cols=None, **kwargs):
+        # Incremental refreshes must not put a collapsed entry back onscreen.
+        if item is None and item_dex is not None:
+            item = self.GetItem(item_dex)
+        if item is not None and item not in self._wb_visible_packages():
+            try:
+                existing = self._get_uil_index(item)
+            except KeyError:
+                pass
+            else:
+                self._wb_list_ctrl().RemoveItemAt(existing)
+            return
+        return super().PopulateItem(item_dex, item, allow_cols, **kwargs)
+
+    def _SortItems(self, col, reverse=False, items=None, sortSpecial=True):
+        # Collapsible groups only have a meaningful position in install order.
+        # With at least one group collapsed, force the visual sort to Order.
+        if self._wb_collapsed_markers:
+            visible = set(self._wb_visible_packages())
+            items = [key for key in (self.data_store if items is None else
+                                     items) if key in visible]
+            return super()._SortItems('Order', False, items,
+                                      sortSpecial=False)
+        return super()._SortItems(col, reverse, items, sortSpecial)
+
+    def SortItems(self, column=None, reverse='CURRENT'):
+        if self._wb_collapsed_markers:
+            column, reverse = 'Order', False
+        return super().SortItems(column, reverse)
 
     @fast_cached_property
     def icons(self):
@@ -2234,13 +2345,47 @@ class InstallersList(UIList):
 
     #--Drag and Drop-----------------------------------------------------------
     def OnDropIndexes(self, indexes, newPos):
-        # See if the column is reverse sorted first
+        if self._wb_collapsed_markers:
+            # newPos is a *visible* index, not the underlying BAIN order.
+            # A collapsed marker carries its entire hidden section along.
+            ordered = self.data_store.sorted_keys()
+            shown = self._wb_visible_packages()
+            selected = self.GetSelected()
+            moving = set(selected)
+            for key in selected:
+                if (self.data_store[key].is_marker and
+                        str(key) in self._wb_collapsed_markers):
+                    i = ordered.index(key) + 1
+                    while (i < len(ordered) and
+                           not self.data_store[ordered[i]].is_marker):
+                        moving.add(ordered[i])
+                        i += 1
+            moving_keys = [k for k in ordered if k in moving]
+            if not moving_keys:
+                return
+            # build_06 drag fix: newPos counts rows of the visible list *with
+            # the dragged rows already taken out* (the list control works it
+            # out that way). The old code indexed the list *with* the dragged
+            # rows still in it, so a drag downwards landed above the pointer.
+            remaining = [k for k in ordered if k not in moving]
+            shown_rest = [k for k in shown if k not in moving]
+            if newPos >= len(shown_rest):
+                target_index = len(remaining) # dropped below the last row
+            else:
+                target = shown_rest[max(0, newPos)]
+                if target not in remaining:
+                    return
+                target_index = remaining.index(target)
+            self.data_store.moveArchives(moving_keys, target_index,
+                                         ref_norm=True)
+            self.RefreshUI()
+            return
+        # Original Wrye Bash drag-and-drop implementation follows.
         column = self.sort_column
-        reverse = self.colReverse.get(column,False)
+        reverse = self.colReverse.get(column, False)
         if reverse:
             newPos = self.item_count - newPos - 1 - (indexes[-1] - indexes[0])
             if newPos < 0: newPos = 0
-        # Move the given indexes to the new position
         self.data_store.moveArchives(self.GetSelected(), newPos, ref_norm=True)
         self.RefreshUI()
 
@@ -2380,6 +2525,11 @@ class InstallersList(UIList):
         self.panel.ShowPanel(focus_list=True)
 
     def dndAllow(self):
+        if self._search_text:
+            balt.askContinue(self, _('Reordering is disabled while a search '
+                'filter is active. Clear the search first.'),
+                'bash.search.dnd.continue', show_cancel=False)
+            return super(InstallersList, self).dndAllow(event) # disallow
         if not self.sort_column in self._dndColumns:
             msg = _(u"Drag and drop in the Installer's list is only allowed "
                     u'when the list is sorted by install order')
@@ -2427,17 +2577,16 @@ class InstallersList(UIList):
         inst = self._get_info_clicked(lb_dex_and_flags)
         if not inst: return
         if inst.is_marker:
-            # Double click on a marker - select all items below it in install
-            # order, up to the next marker
-            sorted_ = self._SortItems(col=u'Order', sortSpecial=False)
-            new = []
-            for nextItem in sorted_[inst.order + 1:]:
-                if self.data_store[nextItem].is_marker:
-                    break
-                new.append(nextItem)
-            if new:
-                self.SelectItemsNoCallback(new)
-                self.SelectItem((new[-1])) # show details for the last one
+            # Toggle this BAIN group at the actual double-click handler.
+            # The original group-selection behavior is deliberately replaced.
+            marker_key = str(inst.fn_key)
+            if marker_key in self._wb_collapsed_markers:
+                self._wb_collapsed_markers.remove(marker_key)
+            else:
+                self._wb_collapsed_markers.add(marker_key)
+            self._gui_settings[self._collapsed_setting] = sorted(
+                self._wb_collapsed_markers)
+            self.RefreshUI(detail_item=inst.fn_key, focus_list=False)
         else:
             # Double click on a package - open the package
             self.OpenSelected(selected=[inst.fn_key])
@@ -2895,6 +3044,7 @@ class InstallersDetails(_SashDetailsPanel):
 
 class InstallersPanel(BashTab):
     """Panel for InstallersTank."""
+    _search_hint = _('Search Installers')
     espmMenu = Links()
     subsMenu = Links()
     keyPrefix = u'bash.installers'
@@ -3562,6 +3712,61 @@ class BashFrame(WindowFrame):
         """Sets status bar info field."""
         self.statusBar.set_sb_text(infoTxt, field, show_panel=show_panel)
 
+    # Keeping the BAIN state in step with other programs (OIM+) ---------------
+    def start_state_sync(self):
+        """Once a second: save our own Installers changes (so other programs
+        see them), adopt changes other programs saved, and write a heartbeat
+        that tells them a synced Wrye Bash is open."""
+        import wx # basher is the GUI layer, wx is imported anyway
+        self._sync_beat = 0
+        self._write_beat() # "I am open" from startup, not once Installers load
+        def tick():
+            try:
+                self.sync_installers_state()
+            except Exception:
+                deprint('Installers state sync failed', traceback=True)
+            finally:
+                wx.CallLater(1000, tick)
+        wx.CallLater(1000, tick)
+
+    def _write_beat(self):
+        """Write the heartbeat file, saying whether the package list is
+        loaded yet (it is loaded lazily, after startup)."""
+        try:
+            panel = self.iPanel
+            loaded = bool(panel is not None and panel.listData.dat_loaded and
+                          settings['bash.installers.enabled'])
+            bosh.state_sync.write_heartbeat(
+                bass.dirs['bainData'].s, 'Wrye Bash', bass.AppVersion, loaded)
+        except Exception:
+            deprint('Writing the sync heartbeat failed', traceback=True)
+
+    def sync_installers_state(self):
+        # the heartbeat comes first and does not wait for the Installers: it
+        # only says "a synced Wrye Bash is open" (+ whether it has loaded them)
+        self._sync_beat += 1
+        if self._sync_beat % 2 == 1:
+            self._write_beat()
+        panel = self.iPanel
+        if panel is None or self.inRefreshData: return
+        idata = panel.listData
+        if (not idata.dat_loaded or idata.op_depth or panel.refreshing or
+                not settings['bash.installers.enabled']): return
+        folder = idata.bash_dir.s
+        if bosh.state_sync.lock_holder(folder): return # another program is
+        # installing right now - we pick the result up on a later tick
+        if idata.external_change() and not idata.hasChanged:
+            changed = idata.sync_external()
+            panel.uiList.RefreshUI()
+            if (ml := self.all_uilists.get(bosh.modInfos)) is not None:
+                ml.RefreshUI() # the Installer column
+            deprint(f'Adopted Installers changes made elsewhere '
+                    f'({len(changed)} packages)')
+        elif idata.hasChanged:
+            # our own pending changes win over a change made in the same
+            # second elsewhere (very unlikely) - publish them
+            idata.save_pickle()
+
     # Events ------------------------------------------------------------------
     @balt.conversation
     def RefreshData(self, evt_active=True, booting=False):
@@ -3569,6 +3774,11 @@ class BashFrame(WindowFrame):
         on boot."""
         #--Ignore deactivation events.
         if not evt_active or self.inRefreshData: return
+        if not booting: # adopt what other programs did while we were away
+            try:
+                self.sync_installers_state()
+            except Exception:
+                deprint('Installers state sync failed', traceback=True)
         #--UPDATES-----------------------------------------
         self.inRefreshData = True
         #--Config helpers

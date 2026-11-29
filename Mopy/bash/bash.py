@@ -157,19 +157,6 @@ def _import_wx():
     global bash_app
     bash_app = _BaseApp(bass.is_standalone)
     _wx.Log.SetLogLevel(_wx.LOG_Info) # wx 3.3 spams debug messages to stderr
-    # before any window: a boot setting, as the game's settings come later -
-    # shared by every install, so a wx 4.2 one may read it too
-    if bolt.os_name == 'nt' and hasattr(bash_app, 'MSWEnableDarkMode') and (
-            dark := bass.boot_settings['Boot']['dark_mode']) in ('on', 'auto'):
-        class _DarkSettings(_wx.DarkModeSettings):
-            def GetColour(self, index):
-                """Selected list items grey, like tree ones - wx's blue hides
-                their colored text."""
-                if index == _wx.SYS_COLOUR_HIGHLIGHT:
-                    return _wx.Colour(51, 51, 51)
-                return super().GetColour(index)
-        bash_app.MSWEnableDarkMode(_wx.App.DarkMode_Auto if dark == 'auto'
-            else _wx.App.DarkMode_Always, _DarkSettings()) # wx owns it
     if bass.is_standalone:
         # No console on the standalone version, so we have wxPython take
         # over. However, we don't want it to grab the stdout stream (since
@@ -195,6 +182,22 @@ def _import_wx():
         if not gui.askYes(None, warn % {'curr_wx_ver': wxver,
                 'supported_wx_series': '4.3.x'}, title=titl):
             sys.exit() # the user chose not to run Wrye Bash
+    # BBC Edition: here, not right after the App (upstream), as the theme
+    # lives in gui - importing it earlier logs into wx's stdout window in the
+    # standalone. Still before any window but the wx version warning.
+    # before any window: a boot setting, as the game's settings come later -
+    # shared by every install, so a wx 4.2 one may read it too
+    if bolt.os_name == 'nt' and hasattr(bash_app, 'MSWEnableDarkMode') and (
+            dark := (os.environ.get('WB_DARK') and 'on') or # test override
+            bass.boot_settings['Boot']['dark_mode']) in ('on', 'auto'):
+        # BBC Edition: the theme's colours (gui/dark_theme.py) - the default
+        # one keeps upstream's: wx's, with selected list items grey, like
+        # tree ones, as wx's blue hides their colored text
+        from .gui.dark_theme import make_dark_settings
+        theme = os.environ.get('WB_DARK_THEME') or bass.boot_settings[
+            'Boot'].get('dark_theme')
+        bash_app.MSWEnableDarkMode(_wx.App.DarkMode_Auto if dark == 'auto'
+            else _wx.App.DarkMode_Always, make_dark_settings(_wx, theme))
     # load the window icon resources now that we have an app instance
     balt.load_app_icons()
     return gui, balt
@@ -274,31 +277,11 @@ def _warn_missing_bash_dir():
 # the mutex handle (Windows) or the lock file path
 _instance_lock = None
 def _another_instance_running():
-    """Return True if another instance of Wrye Bash is running - using the
-    mutex of wx.SingleInstanceChecker (Windows), so other versions see us and
-    we see them, or a lock file holding its PID (elsewhere). Else keep the
-    mutex or lock file till we exit or restart."""
-    global _instance_lock
-    if bolt.os_name == 'nt':
-        import ctypes
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        _instance_lock = kernel32.CreateMutexW(None, False, 'Wrye Bash')
-        # ERROR_ALREADY_EXISTS, or ERROR_ACCESS_DENIED if the other is elevated
-        return ctypes.get_last_error() in (183, 5)
-    lock_path = os.path.join(os.path.expanduser('~'), 'Wrye Bash')
-    try:
-        with open(lock_path, encoding='utf-8') as ins:
-            os.kill(int(ins.read()), 0) # signal 0 probes, Windows kills!
-        return True
-    except (OSError, ValueError): # no lock file, or a stale or bad one
-        try:
-            with open(lock_path, 'w', encoding='utf-8') as out:
-                out.write(f'{os.getpid()}')
-            _instance_lock = lock_path
-            atexit.register(_release_instance_lock)
-        except OSError: # e.g. a folder of that name - not worth stopping boot
-            bolt.deprint(f'Could not write {lock_path}', traceback=True)
-        return False
+    """Allow concurrent Wrye Bash processes without a global instance lock.
+
+    This custom build is intended for separately configured installations.
+    """
+    return False
 
 def _release_instance_lock():
     """Let another instance start - when we exit or before we restart."""
@@ -319,7 +302,9 @@ def exit_cleanup():
         'last_game': _("The display name of the last game that was launched "
                        "through Wrye Bash's 'Select Game' dialog."),
         'dark_mode': _("Whether to use a dark color scheme on Windows: 'on', "
-                       "'off', or 'auto' to follow the system setting.")}})
+                       "'off', or 'auto' to follow the system setting."),
+        'dark_theme': _("The colors of dark mode: 'default' or the name of "
+                        "a theme, e.g. 'Solarized Dark'.")}})
     bs_dict, bs_defaults = bass.boot_settings, bass.boot_settings_defaults
     # Write out only the boot settings that have been changed from their
     # defaults - add in comments as well
@@ -339,6 +324,10 @@ def exit_cleanup():
         _release_instance_lock()
         cli = bass.sys_argv # list of cli args
         cmd_line = cli if bass.is_standalone else [sys.executable, *cli]
+        if bass.is_standalone:
+            # PyInstaller one-file: without this the new exe would reuse our
+            # temp folder (_MEIxxxx), which is deleted when we exit
+            os.environ['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
         try:
             if '--uac' in cli: ##: mostly untested - needs revamp
                 import win32api
@@ -654,6 +643,7 @@ def _main(opts, detected, restore_):
     #--Start application
     frame = basher.Init(bash_app)  # Link.Frame is set here !
     frame.bind_refresh()
+    frame.start_state_sync() # keep Installers in step with other programs
     # Start the update check in the background and pass control to wx's event
     # loop so that the daemon can send its event to the main thread
     frame.start_update_check()
@@ -812,7 +802,7 @@ def _select_game_popup(game_infos, last_used_game: str | None):
             quit_img = GuiImage.from_path(ij('quit.svg'), iconSize=32)
             quit_button = _ImgCancelButton(self, quit_img, btn_label=_('Quit'),
                                            on_click=self._handle_quit)
-            launch_img = GuiImage.from_path(ij('bash.svg'), iconSize=32)
+            launch_img = GuiImage.from_path(ij('bash_logo.png'), iconSize=32)
             self._launch_button = ImageButton(self, launch_img,
                 btn_label=_('Launch'), on_click=self._handle_launch)
             # Start out with an empty search and the last-used game selected,
