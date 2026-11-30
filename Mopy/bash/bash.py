@@ -277,31 +277,11 @@ def _warn_missing_bash_dir():
 # the mutex handle (Windows) or the lock file path
 _instance_lock = None
 def _another_instance_running():
-    """Return True if another instance of Wrye Bash is running - using the
-    mutex of wx.SingleInstanceChecker (Windows), so other versions see us and
-    we see them, or a lock file holding its PID (elsewhere). Else keep the
-    mutex or lock file till we exit or restart."""
-    global _instance_lock
-    if bolt.os_name == 'nt':
-        import ctypes
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        _instance_lock = kernel32.CreateMutexW(None, False, 'Wrye Bash')
-        # ERROR_ALREADY_EXISTS, or ERROR_ACCESS_DENIED if the other is elevated
-        return ctypes.get_last_error() in (183, 5)
-    lock_path = os.path.join(os.path.expanduser('~'), 'Wrye Bash')
-    try:
-        with open(lock_path, encoding='utf-8') as ins:
-            os.kill(int(ins.read()), 0) # signal 0 probes, Windows kills!
-        return True
-    except (OSError, ValueError): # no lock file, or a stale or bad one
-        try:
-            with open(lock_path, 'w', encoding='utf-8') as out:
-                out.write(f'{os.getpid()}')
-            _instance_lock = lock_path
-            atexit.register(_release_instance_lock)
-        except OSError: # e.g. a folder of that name - not worth stopping boot
-            bolt.deprint(f'Could not write {lock_path}', traceback=True)
-        return False
+    """Allow concurrent Wrye Bash processes without a global instance lock.
+
+    This custom build is intended for separately configured installations.
+    """
+    return False
 
 def _release_instance_lock():
     """Let another instance start - when we exit or before we restart."""
