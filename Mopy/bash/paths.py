@@ -38,6 +38,8 @@ from contextlib import contextmanager
 from typing import Iterator, overload
 from zlib import crc32
 
+from . import omm_core # FattPatched: safe writes for OMM Core shared files
+
 try:
     import chardet
 except ImportError:
@@ -535,21 +537,11 @@ class Path(os.PathLike):
         this one, so that it gets the permissions of the folder and replacing
         is atomic - in .wbtemp it may be private, or on another drive."""
         from .wbtemp import TempFile
-        def _replace(replace_func):
-            try:
-                replace_func(temp_path, self._s)
-            except PermissionError: # self may be read-only
-                from .env import clear_read_only
-                if not clear_read_only(self): raise
-                replace_func(temp_path, self._s)
         with TempFile(base_dir=self.head, bolt_path=True) as temp_path:
             yield temp_path
-            try:
-                _replace(os.replace) # atomic
-            except OSError:
-                # On Windows os.replace can't rename over self while it is open
-                # elsewhere. Nor can shutil.move, but it copies then
-                _replace(shutil.move)
+            # FattPatched: one-step swap, never writes into (or un-read-onlys)
+            # an existing file that may be shared with other images
+            omm_core.replace_with(temp_path, self._s)
 
     @property
     def backup(self):
@@ -585,6 +577,8 @@ class Path(os.PathLike):
         """Return mtime for path."""
         return os.path.getmtime(self._s)
     def _setmtime(self, new_time):
+        # FattPatched: a Core file gets its own copy before its date changes
+        omm_core.before_date_change(self._s, new_time)
         os.utime(self._s, (self.atime, new_time))
     mtime = property(_getmtime, _setmtime, doc='Time file was last modified.')
 
@@ -689,6 +683,11 @@ class Path(os.PathLike):
             self._remove_with(os.remove)
         except FileNotFoundError:
             pass # does not exist
+        except OSError:
+            if os.path.isfile(self._s): # FattPatched: removes this name
+                omm_core.fsops.remove_entry(self._s) # only, keeps a shared
+                return # read-only flag as it is
+            raise
     def removedirs(self, raise_error=True):
         try:
             self._remove_with(os.removedirs)
