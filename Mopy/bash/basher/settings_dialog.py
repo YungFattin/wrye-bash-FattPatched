@@ -488,10 +488,23 @@ class LanguagePage(_AScrollablePage):
                 'selected_language': selected_lang})
 
 # Misc Appearance -------------------------------------------------------------
+# build_06: (setting key, label, tooltip) of the XL font sizes, in percent of
+# the Windows font. Defaults are in basher/constants.py.
+FONT_SCALE_SETTINGS = [
+    ('bash.font.all_scale', _('Text Size, Whole Window (%):'),
+     _('Smallest text size for every window, in percent of the Windows '
+       'font. 100 turns it off. Requires a restart.')),
+    ('bash.font.list_scale', _('Text Size, Lists (%):'),
+     _('Text size of the Mods, Saves, INI Edits and other lists. Requires '
+       'a restart.')),
+    ('bash.font.installers_scale', _('Text Size, Installers List (%):'),
+     _('Text size of the Installers list. Requires a restart.')),
+]
+
 class MiscAppearancePage(_AFixedPage):
     """Appearance settings that don't fix anywhere else yet."""
     _setting_ids = {'alt_name_on', 'rev_icons_on', 'dark_mode',
-                    'dark_theme'}
+                    'dark_theme', *(k for k, *_r in FONT_SCALE_SETTINGS)}
 
     def __init__(self, parent, page_desc):
         super().__init__(parent, page_desc)
@@ -536,6 +549,18 @@ class MiscAppearancePage(_AFixedPage):
                     cur_theme if cur_theme in dark_theme.PALETTES else
                     dark_theme.DEFAULT_THEME)))
         self._dark_theme_dropdown.enabled = bolt.os_name == 'nt'
+        # build_06: the XL font sizes used to be fixed in the code
+        self._font_spinners = {}
+        font_rows = []
+        for skey, label, tip in FONT_SCALE_SETTINGS:
+            spinner = Spinner(self, min_num=100, max_num=250,
+                initial_num=round(bass.settings[skey] * 100), spin_tip=tip)
+            spinner.on_spun.subscribe(
+                lambda num, k=skey: self._mark_setting_changed(
+                    k, num != round(bass.settings[k] * 100)))
+            self._font_spinners[skey] = spinner
+            font_rows.append(HLayout(spacing=6, items=[
+                Label(self, label), spinner]))
         VLayout(border=6, spacing=4, item_expand=True, items=[
             self._page_desc_label,
             HorizontalLine(self),
@@ -546,6 +571,8 @@ class MiscAppearancePage(_AFixedPage):
             HLayout(spacing=6, items=[
                 Label(self, _('Dark Mode Theme:')),
                 self._dark_theme_dropdown]),
+            HorizontalLine(self),
+            *font_rows,
         ]).apply_to(self)
 
     def _on_alt_name(self, checked):
@@ -581,6 +608,12 @@ class MiscAppearancePage(_AFixedPage):
             new_rev_icons = self._reverse_icons_checkbox.is_checked
             bass.settings['bash.use_reverse_icons'] = new_rev_icons
             self._request_restart(_('Reverse Icon Colors'))
+        # Font sizes - fonts are set when windows are made, so restart
+        for skey, label, _tip in FONT_SCALE_SETTINGS:
+            if self._is_changed(skey):
+                bass.settings[skey] = self._font_spinners[
+                    skey].spinner_value / 100
+                self._request_restart(label.rstrip(':'))
         super().on_apply()
 
 # Backups ---------------------------------------------------------------------
