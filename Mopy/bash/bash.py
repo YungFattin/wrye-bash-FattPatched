@@ -157,19 +157,6 @@ def _import_wx():
     global bash_app
     bash_app = _BaseApp(bass.is_standalone)
     _wx.Log.SetLogLevel(_wx.LOG_Info) # wx 3.3 spams debug messages to stderr
-    # before any window: a boot setting, as the game's settings come later -
-    # shared by every install, so a wx 4.2 one may read it too
-    if bolt.os_name == 'nt' and hasattr(bash_app, 'MSWEnableDarkMode') and (
-            dark := bass.boot_settings['Boot']['dark_mode']) in ('on', 'auto'):
-        class _DarkSettings(_wx.DarkModeSettings):
-            def GetColour(self, index):
-                """Selected list items grey, like tree ones - wx's blue hides
-                their colored text."""
-                if index == _wx.SYS_COLOUR_HIGHLIGHT:
-                    return _wx.Colour(51, 51, 51)
-                return super().GetColour(index)
-        bash_app.MSWEnableDarkMode(_wx.App.DarkMode_Auto if dark == 'auto'
-            else _wx.App.DarkMode_Always, _DarkSettings()) # wx owns it
     if bass.is_standalone:
         # No console on the standalone version, so we have wxPython take
         # over. However, we don't want it to grab the stdout stream (since
@@ -195,6 +182,22 @@ def _import_wx():
         if not gui.askYes(None, warn % {'curr_wx_ver': wxver,
                 'supported_wx_series': '4.3.x'}, title=titl):
             sys.exit() # the user chose not to run Wrye Bash
+    # BBC Edition: here, not right after the App (upstream), as the theme
+    # lives in gui - importing it earlier logs into wx's stdout window in the
+    # standalone. Still before any window but the wx version warning.
+    # before any window: a boot setting, as the game's settings come later -
+    # shared by every install, so a wx 4.2 one may read it too
+    if bolt.os_name == 'nt' and hasattr(bash_app, 'MSWEnableDarkMode') and (
+            dark := (os.environ.get('WB_DARK') and 'on') or # test override
+            bass.boot_settings['Boot']['dark_mode']) in ('on', 'auto'):
+        # BBC Edition: the theme's colours (gui/dark_theme.py) - the default
+        # one keeps upstream's: wx's, with selected list items grey, like
+        # tree ones, as wx's blue hides their colored text
+        from .gui.dark_theme import make_dark_settings
+        theme = os.environ.get('WB_DARK_THEME') or bass.boot_settings[
+            'Boot'].get('dark_theme')
+        bash_app.MSWEnableDarkMode(_wx.App.DarkMode_Auto if dark == 'auto'
+            else _wx.App.DarkMode_Always, make_dark_settings(_wx, theme))
     # load the window icon resources now that we have an app instance
     balt.load_app_icons()
     return gui, balt
@@ -319,7 +322,9 @@ def exit_cleanup():
         'last_game': _("The display name of the last game that was launched "
                        "through Wrye Bash's 'Select Game' dialog."),
         'dark_mode': _("Whether to use a dark color scheme on Windows: 'on', "
-                       "'off', or 'auto' to follow the system setting.")}})
+                       "'off', or 'auto' to follow the system setting."),
+        'dark_theme': _("The colors of dark mode: 'default' or the name of "
+                        "a theme, e.g. 'Solarized Dark'.")}})
     bs_dict, bs_defaults = bass.boot_settings, bass.boot_settings_defaults
     # Write out only the boot settings that have been changed from their
     # defaults - add in comments as well
