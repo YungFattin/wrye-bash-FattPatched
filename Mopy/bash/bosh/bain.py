@@ -488,25 +488,6 @@ class Installer(ListInfo):
     # executables - global but if not skipped need additional processing
     _executables_ext = {'.dll', '.dlx', '.asi', '.jar'}
     _executables_process = {}
-    _goodDlls = _badDlls = None
-    @staticmethod
-    def goodDlls(force_recalc=False):
-        if force_recalc:
-            # may be the same dict as the one in settings
-            dlls = {k: [[FName(str(str(a))), b, c] for a, b, c in v] for k, v
-                    in bass.settings['bash.installers.goodDlls'].items()}
-            Installer._goodDlls.clear()
-            Installer._goodDlls.update(dlls)
-        return Installer._goodDlls
-    @staticmethod
-    def badDlls(force_recalc=False):
-        if force_recalc:
-            # may be the same dict as the one in settings
-            dlls = {k: [[FName(str(str(a))), b, c] for a, b, c in v] for k, v
-                    in bass.settings['bash.installers.badDlls'].items()}
-            Installer._badDlls.clear()
-            Installer._badDlls.update(dlls)
-        return Installer._badDlls
     # while checking for skips process some installer attributes
     _attributes_process = {}
 
@@ -698,28 +679,15 @@ class Installer(ListInfo):
 
     @staticmethod
     def _init_executables_skips(ask_yes):
-        if force_recalc := (Installer._goodDlls is Installer._badDlls is None):
-            Installer._goodDlls = defaultdict(list)
-            Installer._badDlls = defaultdict(list)
-        goodDlls = Installer.goodDlls(force_recalc)
-        badDlls = Installer.badDlls(force_recalc)
         def __skipExecutable(checkOBSE, fileLower, full, archiveRoot, dll_size,
                              crc, exeDir):
-            if not fileLower.startswith(exeDir): return True
-            if fileLower in badDlls and [archiveRoot, dll_size, crc] in \
-                    badDlls[fileLower]: return True
-            if not checkOBSE or fileLower in goodDlls and [archiveRoot,
-                dll_size, crc] in goodDlls[fileLower]: return False
-            message = Installer._dllMsg(fileLower, full, archiveRoot,
-                                        badDlls, goodDlls)
-            ##: was balt.Link.Frame <=> None?
-            if not ask_yes(None, message, _('Executable Binary Warning')):
-                badDlls[fileLower].append([archiveRoot, dll_size, crc])
-                bass.settings[u'bash.installers.badDlls'] = Installer._badDlls
-                return True
-            goodDlls[fileLower].append([archiveRoot, dll_size, crc])
-            bass.settings[u'bash.installers.goodDlls'] = Installer._goodDlls
-            return False
+            # BBC Edition: the "Executable Binary Warning" (ask before installing
+            # a .dll/.asi/.jar) is removed, and so are the remembered yes/no
+            # answers (build 06: their code and settings page too).
+            # Executables install silently when they sit in their proper
+            # folder (e.g. Data\OBSE\Plugins); the only rule left is that ones
+            # in any other folder are skipped.
+            return not fileLower.startswith(exeDir)
         if bush.game.Se.se_abbrev:
             _obse = partial(__skipExecutable,
                     exeDir=(bush.game.Se.plugin_dir.lower() + os_sep))
@@ -733,28 +701,6 @@ class Installer(ListInfo):
             _jar = partial(__skipExecutable,
                    exeDir=(bush.game.Sp.install_dir.lower() + os_sep))
             Installer._executables_process['.jar'] = _jar
-
-    @staticmethod
-    def _dllMsg(fileLower, full, archiveRoot, badDlls, goodDlls):
-        message = [_('This package (%(source_package)s) contains an '
-                     'executable binary file (%(executable_name)s). Such '
-                     'files can be malicious and hence you should be very '
-                     'sure you know what this file is and that it is '
-                     'legitimate. Are you sure you want to install this?') % {
-            'source_package': archiveRoot, 'executable_name': full}]
-        if fileLower in goodDlls:
-            message.append(_('You have previously chosen to install an '
-                             'executable binary with the same name, but with '
-                             'a different size, CRC and/or source package '
-                             'name.'))
-        elif fileLower in badDlls:
-            message.append(_('You have previously chosen NOT to install an '
-                             'executable binary with the same name, but with '
-                             'a different size, CRC and/or source archive '
-                             'name.'))
-            message.append(_('Make EXTRA sure you want to install this one '
-                             'before saying yes.'))
-        return '\n\n'.join(message)
 
     def refreshDataSizeCrc(self, checkOBSE=False, *, splitExt=os.path.splitext,
                            __skip_exts: frozenset[str] = skipExts):
