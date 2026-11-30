@@ -705,21 +705,12 @@ class Installer(ListInfo):
         badDlls = Installer.badDlls(force_recalc)
         def __skipExecutable(checkOBSE, fileLower, full, archiveRoot, dll_size,
                              crc, exeDir):
-            if not fileLower.startswith(exeDir): return True
-            if fileLower in badDlls and [archiveRoot, dll_size, crc] in \
-                    badDlls[fileLower]: return True
-            if not checkOBSE or fileLower in goodDlls and [archiveRoot,
-                dll_size, crc] in goodDlls[fileLower]: return False
-            message = Installer._dllMsg(fileLower, full, archiveRoot,
-                                        badDlls, goodDlls)
-            ##: was balt.Link.Frame <=> None?
-            if not ask_yes(None, message, _('Executable Binary Warning')):
-                badDlls[fileLower].append([archiveRoot, dll_size, crc])
-                bass.settings[u'bash.installers.badDlls'] = Installer._badDlls
-                return True
-            goodDlls[fileLower].append([archiveRoot, dll_size, crc])
-            bass.settings[u'bash.installers.goodDlls'] = Installer._goodDlls
-            return False
+            # BBC Edition: the "Executable Binary Warning" (ask before installing
+            # a .dll/.asi/.jar) is removed, and so are the remembered yes/no
+            # answers. Executables install silently when they sit in their
+            # proper folder (e.g. Data\OBSE\Plugins); the only rule left is
+            # that ones in any other folder are skipped.
+            return not fileLower.startswith(exeDir)
         if bush.game.Se.se_abbrev:
             _obse = partial(__skipExecutable,
                     exeDir=(bush.game.Se.plugin_dir.lower() + os_sep))
