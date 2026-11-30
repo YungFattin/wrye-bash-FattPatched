@@ -40,7 +40,7 @@ from zlib import crc32
 from . import DataStore, InstallerConverter, ModInfos, common_image_exts, \
     best_ini_files, data_tracking_stores
 from . import state_sync
-from .. import archives, bass, bolt, bush, env
+from .. import archives, bass, bolt, bush, env, omm_core
 from ..archives import compress7z, defaultExt, extract7z, list_archive, \
     readExts
 from ..bolt import AFile, AFileInfo, CIstr, DefaultFNDict, ListInfo, \
@@ -114,6 +114,11 @@ def _walk_data_dirs(apath, siz_apath_mtime, new_sizeCrcDate, root_len,
             elif remove_empty:
                 possible_empty.append(dirent.path)
         else:
+            if dirent.name.endswith(omm_core.TMP):
+                # FattPatched build 06: a half-done safe write - never a Data
+                # file; deleted here if the program writing it is gone
+                omm_core.remove_stale_tmp(dirent.path)
+                continue
             # we don't delete folders that contain files (even 0-size ones)
             has_files = True
             rpFile = dirent.path[root_len:]
@@ -171,7 +176,8 @@ class Installer(ListInfo):
                                 re.I)
     skipExts = frozenset([*readExts, '.exe', '.py', '.pyc', '.db', '.ace',
         '.tgz', '.tar', '.gz', '.bz2', '.omod', '.fomod', '.tb2', '.lzma',
-        '.manifest', '.ckm', '.vortex_backup', '.ghost'])
+        '.manifest', '.ckm', '.vortex_backup', '.ghost',
+        '.omm-core-tmp']) # FattPatched: half-done safe-write temp files
     # BBC Edition: named files (lower case, file name only, any folder) that
     # are let past skipExts. Everything else in skipExts stays blocked.
     skip_ext_exempt_names = frozenset({
@@ -790,6 +796,11 @@ class Installer(ListInfo):
         # BBC Edition: hidden files = {dest path: (size, crc)} in extras_dict
         hidden_lower = {h.lower() for h in
                         self.extras_dict.get('hidden_files', ())}
+        # FattPatched build 06: archive paths refused when the archive was
+        # read (they are not in fileSizeCrcs) - shown on the Skipped tab
+        for ref_path, ref_why in self.extras_dict.get('refused_paths', ()):
+            skipDirFilesAdd(_('[Refused: %(why)s]') % {'why': ref_why} +
+                            f' {ref_path}')
         fm_active = self.extras_dict.get(u'fomod_active', False)
         fm_dict = self.extras_dict.get('fomod_dict_v2', {})
         module_config = os.path.join(u'fomod', u'moduleconfig.xml')
@@ -942,6 +953,13 @@ class Installer(ListInfo):
                 # will not be installed', and hiding is the user's choice)
                 if hidden_lower and dest.lower() in hidden_lower:
                     skipExtFilesAdd(_('[Hidden]') + f' {full}')
+                    continue
+                # FattPatched: paths that climb out of Data (..), absolute
+                # paths and Windows reserved names are never installed -
+                # build 06: listed on the Skipped tab instead of vanishing
+                if why := omm_core.unsafe_rel_path(dest):
+                    skipDirFilesAdd(_('[Refused: %(why)s]') % {'why': why} +
+                                    f' {full}')
                     continue
                 #--Save
                 data_sizeCrc[dest] = (cached_size, crc)
@@ -1278,8 +1296,33 @@ class _InstallerPackage(Installer, AFileInfo):
         try:
             if data_sizeCrcDate_update:
                 fs_operation = env.shellMove if unpackDir else env.shellCopy
-                fs_operation(sources_dests, progress.getParent())
+                # FattPatched (OMM Core): every file goes in under a temp
+                # name and is swapped in, so a file shared with other images
+                # is never written into; Core packages' shareable files
+                # become links to the Core store
+                size_crc = {os.path.normcase(dp.s): (s, c) for s, c, dp in
+                            data_sizeCrcDate_update.values()}
+                res = omm_core.deploy(sources_dests, move=bool(unpackDir),
+                    base_dir=bass.dirs['mods'].s, size_crc=size_crc,
+                    shareable=self.core_shareable(),
+                    fallback=lambda sd: fs_operation(sd,
+                                                     progress.getParent()),
+                    times=getattr(self, '_omm_times', None))
+                # build 06: a file that could not be written (refused as
+                # unsafe, open in the game, disk full...) is left out, the
+                # rest is installed and recorded; the user is told at the
+                # end of the operation (InstallersData.failed_writes)
+                left_out = {os.path.normcase(os.fspath(dp)): why for dp, why
+                            in [*((d, 'refused: unsafe path') for d in
+                                  res['refused']), *res['failed']]}
+                if left_out:
+                    data_sizeCrcDate_update = bolt.LowerDict({k: v for k, v
+                        in data_sizeCrcDate_update.items() if
+                        os.path.normcase(v[2].s) not in left_out})
+                    self.instData.failed_writes.extend(
+                        (f'{self}', dp, why) for dp, why in left_out.items())
         finally: # clean up unpack dir if we're an archive
+            self._omm_times = None # FATTB12: only for this install
             if unpackDir:
                 cleanup_temp_dir(unpackDir)
         #--Update Installers data
@@ -1299,6 +1342,15 @@ class _InstallerPackage(Installer, AFileInfo):
 
     def _install_source_args(self, dest_src, progress):
         raise NotImplementedError
+
+    def core_shareable(self):
+        """FattPatched: True if this package's shareable files may be shared
+        through the OMM Core - only archives kept in the Core installer
+        library (they are the recovery source, CORE.md 5)."""
+        try:
+            return self.is_archive and omm_core.in_library(self.abs_path.s)
+        except OSError:
+            return False
 
     def list_package(self, log):
         raise NotImplementedError
@@ -1574,6 +1626,7 @@ class InstallerArchive(_InstallerPackage):
         fileSizeCrcs = self.fileSizeCrcs = []
         self.isSolid = False
         filepath = listed_size = listed_crc = isdir_ = cumCRC = 0
+        refused = [] # build 06: kept, so the Skipped tab can list them
         def _parse_archive_line(key, value):
             nonlocal filepath, listed_size, listed_crc, isdir_, cumCRC
             if   key == u'Solid': self.isSolid = (value[0] == u'+')
@@ -1584,12 +1637,24 @@ class InstallerArchive(_InstallerPackage):
             elif key == u'Method':
                 if filepath and not isdir_ and filepath != \
                         self.abs_path.s:
-                    fileSizeCrcs.append((filepath, listed_size, listed_crc))
-                    cumCRC += listed_crc
+                    # FattPatched: refuse paths that climb out (..),
+                    # absolute paths and Windows reserved names
+                    if why := omm_core.unsafe_rel_path(filepath):
+                        deprint(f'{self}: refused archive path {filepath!r}'
+                                f' ({why})')
+                        refused.append([filepath, why])
+                    else:
+                        fileSizeCrcs.append((filepath, listed_size,
+                                             listed_crc))
+                        cumCRC += listed_crc
                 filepath = listed_size = listed_crc = isdir_ = 0
         try:
             list_archive(self.abs_path, _parse_archive_line)
             self.crc = cumCRC & 0xFFFFFFFF
+            if refused:
+                self.extras_dict['refused_paths'] = refused
+            else:
+                self.extras_dict.pop('refused_paths', None)
         except:
             archive_msg = f"Unable to read archive '{self.abs_path}'."
             deprint(archive_msg, traceback=True)
@@ -1616,6 +1681,27 @@ class InstallerArchive(_InstallerPackage):
         return unpack_dir
 
     def _install_source_args(self, dest_src, progress):
+        # FattPatched FATTB12 (OMM fast install): a Core archive that OMM
+        # has already unpacked into the Core store installs from there -
+        # no 7-Zip, no temp folder.  Wrye Bash's own listing (size + CRC of
+        # every file) must match OMM's record exactly, else the archive is
+        # unpacked the normal way below (and OMM is asked to redo it).
+        self._omm_times = None
+        if self.core_shareable():
+            sizes = self.ci_dest_sizeCrc
+            found = omm_core.record_sources(self.abs_path.s, {
+                src: sizes[dest] for dest, src in dest_src.items()})
+            if found:
+                progress(0, ('%s\n' % self) + _(
+                    'Taking files from the OMM Core…'))
+                self._omm_times = {p: t for p, t in found.values()
+                                   if t is not None}
+                subprogress = SubProgress(progress, 0, 1.0)
+                subprogress.setFull(len(dest_src))
+                key = omm_core.record_key
+                return (lambda src: found[key(src)][0]), \
+                    subprogress.plus, None
+            omm_core.want_record(self.abs_path.s)
         #--Extract
         progress(0, ('%s\n' % self) + _('Extracting files…'))
         unpackDir = self.unpackToTemp(list(dest_src.values()),
@@ -1854,6 +1940,8 @@ def _bain_op(func):
     @wraps(func)
     def _locked(self: InstallersData, *args, **kwargs):
         with state_sync.ActionLock(self.bash_dir.s):
+            if not self.op_depth: # files left out by this operation
+                self.failed_writes = []
             self.op_depth += 1
             try:
                 result = inner(self, *args, **kwargs)
@@ -2138,6 +2226,9 @@ class InstallersData(DataStore):
     # (persist_shared_state) changes.
     _synced_token = None   # token of Installers.dat when we last loaded/saved
     op_depth = 0           # > 0 while a BAIN operation is running
+    # build 06: [(package, Data path, why)] of files the last operation could
+    # not write - shown by the GUI (balt.Installer_Op), returned by OMM
+    failed_writes = []
     # user-controlled package state - what other programs may change. The
     # rest of the pickled attributes are derived from the package files
     _SHARED_ATTRS = ('order', 'group', 'is_active', 'subActives', 'espmNots',
@@ -2470,6 +2561,9 @@ class InstallersData(DataStore):
             if dirent.is_dir():
                 data_dirs[rpFile] = dirent.path
             else:
+                if rpFile.endswith(omm_core.TMP): # see _walk_data_dirs
+                    omm_core.remove_stale_tmp(dirent.path)
+                    continue
                 if (low := rpFile[rpFile.rfind('.'):].lower()) == '.ghost':
                     rpFile = rpFile[:-6]
                     if rpFile.lower() in non_ghosts: # limbo ghosts skip them
@@ -2768,7 +2862,8 @@ class InstallersData(DataStore):
                 continue
             # Re-write the tweak. Use UTF-8 so that we can localize the
             # comment at the top
-            with tweakPath.open('w', encoding='utf-8') as ini_:
+            with omm_core.open_for_write(tweakPath.s, 'w',
+                                         encoding='utf-8') as ini_:
                 msg = _('INI Tweak created by Wrye Bash %(wb_version)s, using '
                         'settings from old file.')
                 ini_.write(f'; {msg}\n\n' % {'wb_version': bass.AppVersion})

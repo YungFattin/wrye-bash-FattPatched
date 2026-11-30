@@ -66,6 +66,7 @@ from ..bolt import top_level_files
 from ..paths import GPath as _GPath, GPath_no_norm as _GPath_no_norm, \
     Path as _Path, undefinedPath
 from ..bolt import deprint as _deprint
+from .. import omm_core # FattPatched: shared Core files
 from ..bolt import unpack_int as _unpack_int
 from ..exception import CancelError, SkipError
 
@@ -772,6 +773,8 @@ def set_file_hidden(file_to_hide: str | os.PathLike, is_hidden=True):
 def clear_read_only(path: str | os.PathLike) -> bool:
     """Clear the read-only attribute of path - and of a folder's contents -
     so that what failed on it can be retried: False if it does not exist."""
+    if os.path.isfile(path) and omm_core.fsops.nlink(path) > 1:
+        return False # FattPatched: shared flag - callers use omm_fsops
     try:
         os.chmod(path, stat.S_IWUSR | stat.S_IWOTH)
     except FileNotFoundError:
@@ -788,6 +791,9 @@ def clear_read_only_tree(dir_path: str | os.PathLike):
         for entry in entries: # has the attributes - no system call per file
             ent_stat = entry.stat(follow_symlinks=False)
             if ent_stat.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                if entry.is_file(follow_symlinks=False) and \
+                        omm_core.fsops.nlink(entry.path) > 1:
+                    continue # FattPatched: the flag of every other install
                 with suppress(OSError):
                     os.chmod(entry.path, stat.S_IWUSR | stat.S_IWOTH)
             if entry.is_dir(follow_symlinks=False) and ent_stat.st_reparse_tag\
@@ -800,6 +806,9 @@ def _remove_with(path: _Path, rm_func):
     try:
         rm_func(path.s)
     except PermissionError:
+        if rm_func is shutil.rmtree: # FattPatched: hard-linked (OMM Core)
+            # files go by name first, their shared read-only flag stays
+            omm_core.remove_shared_first([path.s])
         if not clear_read_only(path): raise
         rm_func(path.s)
 _Path._remove_with = _remove_with

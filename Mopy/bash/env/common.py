@@ -49,6 +49,7 @@ from typing import TypeVar, Any
 from .. import bass # for _AppLauncher.find_launcher
 from ..bolt import deprint
 from ..exception import StateError
+from .. import omm_core # FattPatched: shared Core files
 from ..paths import GPath as _GPath, Path as _Path, decoder, undefinedPath
 
 os_name = os.name ##:(600) usages belong to env
@@ -257,8 +258,10 @@ def copy_to(src: _Path, dest: _Path | str, set_time=None):
         shutil.copytree(src.s, dest.s, copy_function=copy_or_reflink2)
         return
     try:
-        _copy_or_reflink(src.s, dest.s)
-        dest.mtime = set_time or src.mtime
+        # FattPatched: new file under a temp name, then one-step swap -
+        # keeping upstream's reflink copies
+        omm_core.copy_function = copy_or_reflink2
+        omm_core.copy_file(src.s, dest.s, set_time=set_time or src.mtime)
     except FileNotFoundError:
         if not (dest_par := dest.shead) or os.path.exists(dest_par):
             raise
@@ -273,6 +276,16 @@ def move_to(src: _Path, dest: _Path | str, *, check_exist=True):
         raise StateError(f'{src} cannot be moved because it does not exist.')
     dest = _GPath(dest)
     if dest.cs == src.cs: return
+    if os.path.isfile(src.s) and not os.path.isdir(dest.s):
+        # FattPatched: files never overwrite an existing file in place
+        try:
+            omm_core.move_file(src.s, dest.s)
+        except FileNotFoundError:
+            if not (dest_par := dest.shead) or os.path.exists(dest_par):
+                raise
+            os.makedirs(dest_par)
+            omm_core.move_file(src.s, dest.s)
+        return
     if dest.exists(): dest.remove()
     try:
         shutil.move(src.s, dest.s)

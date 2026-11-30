@@ -38,6 +38,8 @@ import webbrowser
 from typing import Iterator, overload
 from zlib import crc32
 
+from . import omm_core # FattPatched: safe writes for OMM Core shared files
+
 try:
     import chardet
 except ImportError:
@@ -539,22 +541,9 @@ class Path(os.PathLike):
 
         This also does not remove the temporary file from the internal caches
         so as to work with TempFile."""
-        def _replace():
-            try:
-                os.replace(temp_path, self._s)
-            except OSError as e:
-                # os.replace renames temp_path over self atomically, but not
-                # across drives: the global temp dir is on the Data folder's
-                # drive by default, saves may be elsewhere - shutil.move copies
-                # then. On Windows it can't rename over self: it always copies
-                if e.errno != errno.EXDEV: raise
-                shutil.move(temp_path, self._s)
-        try:
-            _replace()
-        except PermissionError: # read-only self - on POSIX only copying fails
-            from .env import clear_read_only
-            if not clear_read_only(self): raise
-            _replace()
+        # FattPatched: one-step swap (any drive), never writes into (or
+        # un-read-onlys) an existing file that may be shared with other images
+        omm_core.replace_with(temp_path, self._s)
         # Do *not* call cleanup_temp_file here! This method needs to work with
         # TempFile, which will already call cleanup_temp_file for us
 
@@ -592,6 +581,8 @@ class Path(os.PathLike):
         """Return mtime for path."""
         return os.path.getmtime(self._s)
     def _setmtime(self, new_time):
+        # FattPatched: a Core file gets its own copy before its date changes
+        omm_core.before_date_change(self._s, new_time)
         os.utime(self._s, (self.atime, new_time))
     mtime = property(_getmtime, _setmtime, doc='Time file was last modified.')
 
@@ -696,6 +687,11 @@ class Path(os.PathLike):
             self._remove_with(os.remove)
         except FileNotFoundError:
             pass # does not exist
+        except OSError:
+            if os.path.isfile(self._s): # FattPatched: removes this name
+                omm_core.fsops.remove_entry(self._s) # only, keeps a shared
+                return # read-only flag as it is
+            raise
     def removedirs(self, raise_error=True):
         try:
             self._remove_with(os.removedirs)

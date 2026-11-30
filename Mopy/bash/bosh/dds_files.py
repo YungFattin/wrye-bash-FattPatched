@@ -627,8 +627,8 @@ class DDSFile(AFile):
         """Writes this DDS file to the specified path. If out_path is None,
         this file's own path will be used."""
         out_path = out_path or self.abs_path
-        with open(out_path, 'wb') as out:
-            out.write(self.dump_file())
+        from .. import omm_core # FattPatched: temp file + swap
+        omm_core.write_bytes_safely(out_path, self.dump_file())
 
     def write_file_safe(self, out_path=None):
         """Writes this DDS file to the specified path, utilizing a temporary
