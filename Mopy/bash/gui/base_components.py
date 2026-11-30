@@ -33,6 +33,7 @@ from typing import Self, get_type_hints
 import wx as _wx
 import wx.lib.newevent as _newevent
 
+from . import dark_theme as _dark_theme
 from .events import EventHandler, null_processor
 from ..exception import GuiError
 
@@ -141,6 +142,7 @@ class AObject:
         if parent is not _no_parent:
             args = self._resolve(parent), *args
         widget = wx_widget_type(*args, **kwargs)
+        _dark_theme.style_widget(widget) # BBC: themed dark mode
         if isinstance(self, Lazy):
             self._cached_widget = widget
         else:
