@@ -61,6 +61,7 @@ except ImportError:
     reflink = ReflinkImpossibleError = None
 
 from . import exception
+from . import omm_core # FattPatched: safe writes for OMM Core shared files
 from .wbtemp import TempFile
 
 # structure aliases, mainly introduced to reduce uses of 'pack' and 'unpack'
@@ -1043,11 +1044,9 @@ class Path(os.PathLike):
 
         This also does not remove the temporary file from the internal caches
         so as to work with TempFile."""
-        try:
-            shutil.move(temp_path, self._s)
-        except PermissionError:
-            self.clearRO()
-            shutil.move(temp_path, self._s)
+        # FattPatched: one-step swap, never writes into (or un-read-onlys) an
+        # existing file that may be shared with other images
+        omm_core.replace_with(temp_path, self._s)
         # Do *not* call cleanup_temp_file here! This method needs to work with
         # TempFile, which will already call cleanup_temp_file for us
 
@@ -1080,6 +1079,8 @@ class Path(os.PathLike):
         """Return mtime for path."""
         return os.path.getmtime(self._s)
     def _setmtime(self, new_time):
+        # FattPatched: a Core file gets its own copy before its date changes
+        omm_core.before_date_change(self._s, new_time)
         os.utime(self._s, (self.atime, new_time))
     mtime = property(_getmtime, _setmtime, doc='Time file was last modified.')
 
@@ -1165,6 +1166,8 @@ class Path(os.PathLike):
     def clearRO(self): ##: we need an (env) decorator for this one
         """Clears RO flag on self"""
         if not self.is_dir():
+            if omm_core.fsops.nlink(self._s) > 1:
+                return # FattPatched: shared flag - callers use omm_fsops
             os.chmod(self._s,stat.S_IWUSR|stat.S_IWOTH)
         else:
             clearReadOnly(self)
@@ -1199,6 +1202,9 @@ class Path(os.PathLike):
         except FileNotFoundError:
             pass # does not exist
         except OSError:
+            if os.path.isfile(self._s): # FattPatched: removes this name
+                omm_core.fsops.remove_entry(self._s) # only, keeps a shared
+                return # read-only flag as it is
             self.clearRO()
             os.remove(self._s)
     def removedirs(self, raise_error=True):
@@ -1242,8 +1248,9 @@ class Path(os.PathLike):
                 copy_function=copy_or_reflink2)
             return
         try:
-            copy_or_reflink(self._s, dest_path._s)
-            dest_path.mtime = set_time or self.mtime
+            # FattPatched: new file under a temp name, then one-step swap
+            omm_core.copy_file(self._s, dest_path._s,
+                               set_time=set_time or self.mtime)
         except FileNotFoundError:
             if not (dest_par := dest_path.shead) or os.path.exists(dest_par):
                 raise
@@ -1255,6 +1262,17 @@ class Path(os.PathLike):
                                        f'does not exist.')
         destPath = GPath(destName)
         if destPath._cs == self._cs: return
+        if os.path.isfile(self._s) and not os.path.isdir(destPath._s):
+            # FattPatched: files never overwrite an existing file in place
+            try:
+                omm_core.move_file(self._s, destPath._s)
+            except FileNotFoundError:
+                if not (dest_par := destPath.shead) or os.path.exists(
+                        dest_par):
+                    raise
+                os.makedirs(dest_par)
+                omm_core.move_file(self._s, destPath._s)
+            return
         if destPath.exists(): ##: needed for dirs? (files will just replace)
             destPath.remove()
         try:
@@ -2870,3 +2888,6 @@ else:
         https://en.wikipedia.org/wiki/Data_deduplication#reflink for more
         information."""
         shutil.copy2(a, b)
+# FattPatched: Path.copyTo goes through omm_core.copy_file (temp + swap) -
+# keep upstream's reflink copies there
+omm_core.copy_function = copy_or_reflink2

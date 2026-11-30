@@ -43,7 +43,7 @@ from .dialogs import SyncFromDataEditor
 from .files_links import File_Duplicate
 from .frames import InstallerProject_OmodConfigDialog
 from .gui_fomod import InstallerFomod
-from .. import archives, balt, bass, bolt, bosh, bush, env
+from .. import archives, balt, bass, bolt, bosh, bush, env, omm_core
 from ..balt import AppendableLink, CheckLink, EnabledLink, OneItemLink, \
     UIList_Hide, Installer_Op
 from ..bolt import FName, LogFile, RefrIn, SubProgress, deprint, round_size
@@ -74,7 +74,9 @@ __all__ = ['Installer_Duplicate',
            u'Installer_ExportAchlist', u'Installer_Espm_JumpToMod',
            'Installer_RunFomod', 'Installer_InstallSmart',
            'Installer_EditFomod', 'Installer_ProjectMenu',
-           'Installer_QuickRefresh']
+           'Installer_QuickRefresh', 'Installer_MoveToCore',
+           'Installer_MakeIndependent', 'Installer_CoreInfo',
+           'Installers_AddFromCore']
 
 #------------------------------------------------------------------------------
 # Installer Links -------------------------------------------------------------
@@ -1521,3 +1523,153 @@ class Installer_ProjectMenu(_Installer_TypeOnlyMenu):
     """Project-specific menu."""
     _text = _('Project..')
     _wants_archive = False
+
+#------------------------------------------------------------------------------
+# FattPatched: OMM Core links -------------------------------------------------
+#------------------------------------------------------------------------------
+def _core_ready():
+    return bool(omm_core.root_for(bass.dirs['installers'].join('x').s))
+
+def _installed_paths(inst, idata):
+    """Data paths of the files this package currently has in Data (same size
+    and CRC as in the package), with their (size, crc)."""
+    data_join = bass.dirs['mods'].join
+    scd = idata.data_sizeCrcDate
+    out = []
+    for dest, (size, crc) in inst.ci_dest_sizeCrc.items():
+        if (cur := scd.get(dest)) and tuple(cur[:2]) == (size, crc):
+            out.append((data_join(dest).s, size, crc))
+    return out
+
+class Installer_MoveToCore(_ArchiveOnly):
+    """Put the selected archives into the OMM Core library."""
+    _text = _('Move to Core…')
+    _help = _('Keep the selected archives in the OMM Core library, so every '
+              'image can use them without a second copy. This image stays '
+              'exactly as it is.')
+
+    def _enable(self):
+        return super()._enable() and _core_ready() and any(
+            not omm_core.in_library(i.abs_path.s)
+            for i in self.iselected_infos())
+
+    @balt.conversation
+    def Execute(self):
+        todo = [i for i in self.iselected_infos()
+                if not omm_core.in_library(i.abs_path.s)]
+        if not self._askYes(_(
+                'Move %(count)d package(s) to the OMM Core?\n\nThe archive '
+                'is kept once in the Core library and stays in this list as '
+                'it is. Its installed textures, meshes, sounds and BSAs are '
+                'checked against the archive and then shared through the '
+                'Core. Nothing in this image changes.') % {
+                'count': len(todo)}, title=self._text):
+            return
+        moved, errors, linked, skipped = [], [], 0, []
+        rep = {}
+        with BusyCursor():
+            for inst in todo:
+                try:
+                    omm_core.move_to_library(inst.abs_path.s)
+                    moved.append(inst)
+                except OSError as e:
+                    errors.append(f'{inst}: {e}')
+            for inst in moved:
+                n, sk = omm_core.convert_to_links(
+                    _installed_paths(inst, self.idata), rep=rep)
+                linked += n
+                skipped += sk
+        if moved:
+            self.window.rescanInstallers([i.fn_key for i in moved],
+                                         abort=False)
+        msg = [_('%(count)d package(s) moved to the Core.') % {
+            'count': len(moved)}, _('%(count)d installed file(s) now shared '
+            'through the Core.') % {'count': linked}]
+        if rep.get('redated'):
+            msg.append(_('%(count)d of them took the date of the Core\'s '
+                         'copy (same bytes, other date; the date does not '
+                         'matter for these files).') % {
+                'count': rep['redated']})
+        if skipped:
+            msg.append(_('%(count)d file(s) kept as this image\'s own '
+                         'copy:') % {'count': len(skipped)})
+            msg += [f'  {p} ({why})' for p, why in skipped[:20]]
+        if errors:
+            msg.append(_('Not moved:'))
+            msg += [f'  {e}' for e in errors]
+        self._showLog('\n'.join(msg), title=self._text)
+
+class Installer_MakeIndependent(_InstallerLink):
+    """Give this image its own copy of the selected packages' Core files."""
+    _text = _('Make Independent Copy')
+    _help = _("Replace the selected packages' shared Core files in this "
+              "image with this image's own copies (use before editing them "
+              "with other tools).")
+
+    def _enable(self):
+        return bool(list(self.idata.ipackages(self.selected)))
+
+    @balt.conversation
+    def Execute(self):
+        paths = [p for i in self.iselected_infos() if not i.is_marker
+                 for p, _s, _c in _installed_paths(i, self.idata)]
+        with BusyCursor():
+            done, skipped = omm_core.make_independent(paths)
+        msg = [_('%(count)d file(s) are now this image\'s own copies.') % {
+            'count': done}]
+        msg += [f'  {p} ({why})' for p, why in skipped[:20]]
+        self._showLog('\n'.join(msg), title=self._text)
+
+class Installer_CoreInfo(_SingleInstallable):
+    """Show what the OMM Core holds for this package."""
+    _text = _('View Core Information…')
+    _help = _('Show whether this package is in the OMM Core and which of its '
+              'installed files are shared.')
+
+    @_with_busy_cursor
+    def Execute(self):
+        inst = self._selected_info
+        text = omm_core.core_info_text(inst.abs_path.s, [
+            p for p, _s, _c in _installed_paths(inst, self.idata)])
+        self._showLog(text, title=f'{self._text} - {inst}')
+
+class Installers_AddFromCore(Installers_Link, EnabledLink):
+    """Add archives from the OMM Core library to this image."""
+    _text = _('Add From Core…')
+    _help = _('Add packages from the OMM Core library to this image (they '
+              'take no extra space).')
+
+    def _enable(self):
+        return _core_ready()
+
+    @balt.conversation
+    def Execute(self):
+        inst_dir = bass.dirs['installers']
+        have = {k.lower() for k in self.idata}
+        lib = [(n, p) for n, p in omm_core.library_archives(inst_dir.s)
+               if n.lower() not in have]
+        if not lib:
+            self._showInfo(_('Every package in the Core library is already '
+                             'in this image (or the library is empty).'),
+                           title=self._text)
+            return
+        from .dialogs import AddFromCoreEditor
+        ok, chosen = AddFromCoreEditor.display_dialog(self.window,
+            names=[n for n, _p in lib])
+        if not ok or not chosen:
+            return
+        paths = dict(lib)
+        added, errors = [], []
+        with balt.Progress(self._text) as progress:
+            for n in chosen:
+                try:
+                    omm_core.link_from_library(paths[n], inst_dir.s)
+                    self.idata.new_info(FName(n), progress, is_proj=False,
+                                        do_refresh=False)
+                    added.append(n)
+                except OSError as e:
+                    errors.append(f'{n}: {e}')
+            self.idata.refresh_ns(progress=progress)
+        self.window.RefreshUI()
+        if errors:
+            self._showError('\n'.join(errors), title=self._text)

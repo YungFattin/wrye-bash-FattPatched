@@ -379,7 +379,8 @@ settingDefaults = { # keep current naming format till refactored
     #--Wrye Bash: Mod Docs
     'bash.modDocs.dir': None,
     #--Installers
-    'bash.installers.cols': ['Package', 'Order', 'Modified', 'Size', 'Files'],
+    'bash.installers.cols': ['Package', 'Order', 'Modified', 'Size', 'Files',
+                             'Core'],
     'bash.installers.colReverse': {},
     'bash.installers.sort': 'Order',
     'bash.installers.colWidths': {
@@ -388,6 +389,7 @@ settingDefaults = { # keep current naming format till refactored
         'Modified': 135,
         'Size': 75,
         'Files': 55,
+        'Core': 45, # FattPatched: OMM Core marker
     },
     'bash.installers.page': 0,
     'bash.installers.isFirstRun': True,

@@ -215,6 +215,8 @@ def InitInstallerLinks():
         files_menu.links.append_link(SeparatorLink())
         files_menu.links.append_link(Installers_CreateNewProject())
         files_menu.links.append_link(Installers_AddMarker())
+        files_menu.links.append_link(SeparatorLink())
+        files_menu.links.append_link(Installers_AddFromCore()) # FattPatched
         InstallersList.column_links.append_link(files_menu)
         InstallersList.column_links.append_link(SeparatorLink())
     if True: #--Data
@@ -313,6 +315,13 @@ def InitInstallerLinks():
         InstallersList.context_links.append_link(installMenu)
     InstallersList.context_links.append_link(Installer_Uninstall())
     InstallersList.context_links.append_link(SeparatorLink())
+    if True: #--FattPatched: OMM Core
+        core_menu = MenuLink(_('OMM Core..'))
+        core_menu.links.append_link(Installer_MoveToCore())
+        core_menu.links.append_link(Installer_MakeIndependent())
+        core_menu.links.append_link(SeparatorLink())
+        core_menu.links.append_link(Installer_CoreInfo())
+        InstallersList.context_links.append_link(core_menu)
     if True: #--Package - always visible
         package_menu = MenuLink(_('Package..'))
         package_menu.links.append_link(Installer_Refresh())

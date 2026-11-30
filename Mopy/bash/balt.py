@@ -1928,6 +1928,21 @@ class Installer_Op(ItemLink):
                 for k, v in rin.items(): # merge giving priority to rin
                     rd_refresh[k] |= v
             self.window.propagate_refresh(True, ui_refreshes=rd_refresh)
+            self._report_failed_writes()
+
+    def _report_failed_writes(self):
+        """build_06: list the files that could not be written or were refused
+        as unsafe, instead of failing silently."""
+        failed = getattr(self.window.data_store, 'failed_writes', None)
+        if not failed: return
+        lines = [f'{pkg}: {dest} - {why}' for pkg, dest, why in failed[:20]]
+        if len(failed) > 20:
+            lines.append(_('...and %(count)d more.') % {
+                'count': len(failed) - 20})
+        self.window.data_store.failed_writes = []
+        self._showWarning(
+            _('Some files were not written to the Data folder:') + '\n\n' +
+            '\n'.join(lines), title=_('Files not written'))
 
     def _perform_action(self, **kwargs):
         raise NotImplementedError

@@ -537,6 +537,24 @@ class _ABainMLE(_AWBMLE):
         return next(it := iter(result)), *([*map(CIstr, li)] for li in it)
 
 #------------------------------------------------------------------------------
+class AddFromCoreEditor(_AWBMLE):
+    """FattPatched: pick OMM Core library archives to add to this image."""
+    title = _('Add From Core')
+    _def_size = (450, 550)
+
+    def __init__(self, parent, *, names: list[str]):
+        lib_data = MLEList(
+            mlel_title=_('Packages in the Core library (%(count)d):') % {
+                'count': len(names)},
+            mlel_desc=_('Check the packages to add. They take no extra '
+                        'space.'),
+            mlel_items=names)
+        super().__init__(parent, data_desc=_(
+            'Add packages from the OMM Core library to this image. They are '
+            'added to the end of the list and not installed.'),
+            list_data=[lib_data], start_checked=False, ok_label=_('Add'))
+
+#------------------------------------------------------------------------------
 class SyncFromDataEditor(_ABainMLE):
     """Template for a multi-list editor for Sync From Data."""
     title = _('Sync From Data - Preview')
