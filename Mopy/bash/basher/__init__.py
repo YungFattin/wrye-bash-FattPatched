@@ -81,7 +81,8 @@ from ..gui import CENTER, BusyCursor, Button, CancelButton, CenteredSplash, \
     CheckListBox, Color, CopyOrMovePopup, DateAndTimeDialog, DropDown, \
     EventResult, FileOpen, GlobalMenu, HLayout, Label, LayoutOptions, \
     ListBox, Links, MultiChoicePopup, PanelWin, Picture, PureImageButton, \
-    RadioButton, SaveButton, Splitter, Stretch, TabbedPanel, TextArea, \
+    RadioButton, SaveButton, SearchBar, Splitter, Stretch, TabbedPanel, \
+    TextArea, \
     DnDNotebook, TextField, VLayout, WindowFrame, WithMouseEvents, \
     get_shift_down, read_files_from_clipboard_cb, showError, askYes, \
     showWarning, askWarning, showOk, BmpFromStream, init_image_resources, \
@@ -268,6 +269,9 @@ class BashTab(_DetailsViewMixin, SashUIListPanel):
     _details_panel_type = None # type: type
     defaultSashPos = 512
     minimumSize = 256
+    # Set to a hint string to get a search bar above the list (display filter,
+    # see UIList.set_search_text)
+    _search_hint = None
 
     def __init__(self, parent, isVertical=True):
         super(BashTab, self).__init__(parent, isVertical)
@@ -275,8 +279,19 @@ class BashTab(_DetailsViewMixin, SashUIListPanel):
         #--Layout
         HLayout(item_expand=True, item_weight=1,
                 items=[self.detailsPanel]).apply_to(self.right)
-        HLayout(item_expand=True, item_weight=2,
-                items=[self.uiList]).apply_to(self.left)
+        if self._search_hint:
+            self._search_bar = SearchBar(self.left, hint=self._search_hint)
+            self._search_bar.on_text_changed.subscribe(self._on_search_text)
+            VLayout(spacing=4, item_expand=True, items=[
+                self._search_bar,
+                (self.uiList, LayoutOptions(weight=1)),
+            ]).apply_to(self.left)
+        else:
+            HLayout(item_expand=True, item_weight=2,
+                    items=[self.uiList]).apply_to(self.left)
+
+    def _on_search_text(self, search_text):
+        self.uiList.set_search_text(search_text)
 
 #------------------------------------------------------------------------------
 class _ModsUIList(UIList):
@@ -948,7 +963,11 @@ class ModList(_ModsUIList):
     def dndAllow(self):
         msg = u''
         continue_key = u'bash.mods.dnd.column.continue'
-        if self.sort_column not in self._dndColumns:
+        if self._search_text:
+            msg = _('Reordering is disabled while a search filter is '
+                    'active. Clear the search first.')
+            continue_key = 'bash.search.dnd.continue'
+        elif self.sort_column not in self._dndColumns:
             msg = _(u'Reordering mods is only allowed when they are sorted '
                     u'by Load Order.')
         else:
@@ -1909,6 +1928,7 @@ class INIPanel(BashTab):
 #------------------------------------------------------------------------------
 class ModPanel(BashTab):
     keyPrefix = u'bash.mods'
+    _search_hint = _('Search Mods')
     _ui_list_type = ModList
     _details_panel_type = ModDetails
 
@@ -2228,6 +2248,9 @@ class InstallersList(UIList):
 
     def _wb_visible_packages(self):
         """Return visible keys using the *real* BAIN installation order."""
+        if self._search_text: # search results ignore the collapsed groups
+            return [k for k in self.data_store.sorted_keys()
+                    if self._search_match(k)]
         visible = []
         skip_children = False
         for key in self.data_store.sorted_keys():
@@ -2502,6 +2525,11 @@ class InstallersList(UIList):
         self.panel.ShowPanel(focus_list=True)
 
     def dndAllow(self):
+        if self._search_text:
+            balt.askContinue(self, _('Reordering is disabled while a search '
+                'filter is active. Clear the search first.'),
+                'bash.search.dnd.continue', show_cancel=False)
+            return super(InstallersList, self).dndAllow() # disallow
         if not self.sort_column in self._dndColumns:
             msg = _(u"Drag and drop in the Installer's list is only allowed "
                     u'when the list is sorted by install order')
@@ -3016,6 +3044,7 @@ class InstallersDetails(_SashDetailsPanel):
 
 class InstallersPanel(BashTab):
     """Panel for InstallersTank."""
+    _search_hint = _('Search Installers')
     espmMenu = Links()
     subsMenu = Links()
     keyPrefix = u'bash.installers'

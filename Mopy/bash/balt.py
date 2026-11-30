@@ -610,8 +610,33 @@ class UIList(PanelWin):
                 item_dex = self._get_uil_index(item)
             except KeyError: # item is not present, so inserting
                 item_dex = None
+        if self._search_text and not self._search_match(item):
+            # filtered out by the search bar - make sure it is not shown
+            if item_dex is not None:
+                self.__gList.RemoveItemAt(item_dex)
+            return
         _inf, df = self.set_item_format(item, **ui_kwargs)
         self.__gList.insert_update_item(df, item_dex, item, allow_cols)
+
+    # Search bar filter -------------------------------------------------------
+    # Display-only, like the XL marker groups: nothing in the data store is
+    # changed, rows that do not match are just not shown. Lower case, words
+    # are AND-ed. See BashTab.
+    _search_text = ''
+
+    def set_search_text(self, text):
+        """Filter the displayed rows to those whose name contains every word
+        of text. Empty text shows everything."""
+        text = text.strip().lower()
+        if text != self._search_text:
+            self._search_text = text
+            self.populate_items()
+
+    def _search_match(self, item):
+        if not self._search_text:
+            return True
+        name = str(item).lower()
+        return all(word in name for word in self._search_text.split())
 
     def populate_items(self):
         """Sort items and populate entire list."""
@@ -620,7 +645,7 @@ class UIList(PanelWin):
         cols = self.allowed_cols # property, calculate once
         with self.pause_drawing():
             self.mouseTexts.clear()
-            items = set(self.data_store)
+            items = {i for i in self.data_store if self._search_match(i)}
             ui_kwargs = self._cache_rui_structs()
             #--Update existing items.
             index = 0
@@ -652,9 +677,10 @@ class UIList(PanelWin):
             rdata.redraw and delete the items in rdata.to_del. Else,
             entirely repopulate this UIList.
         :param focus_list: If True, focus this UIList."""
-        if rdata is None or getattr(self, '_wb_collapsed_markers', None):
-            # XL Groups: hiding rows requires a complete visual
-            # reconciliation when changed/added entries arrive.
+        if (rdata is None or self._search_text or
+                getattr(self, '_wb_collapsed_markers', None)):
+            # XL Groups / search bar: filtering rows requires a complete
+            # visual reconciliation when changed/added entries arrive.
             self.populate_items()
         else: # a RefrData instance
             ui_kwargs = self._cache_rui_structs()
@@ -1126,8 +1152,10 @@ class UIList(PanelWin):
         defaultKey = _mk_key(self.default_sort_col)
         defSort = col == self.default_sort_col
         # always apply default sort
-        items = sorted(self.data_store if items is None else items,
-                       key=defaultKey, reverse=defSort and reverse)
+        if items is None: # with a search active, only sort what is displayed
+            items = ([k for k in self.data_store if self._search_match(k)]
+                     if self._search_text else self.data_store)
+        items = sorted(items, key=defaultKey, reverse=defSort and reverse)
         if not defSort: items.sort(key=_mk_key(col), reverse=reverse)
         if sortSpecial:
             for lamda in self._extra_sortings: lamda(self, items)
