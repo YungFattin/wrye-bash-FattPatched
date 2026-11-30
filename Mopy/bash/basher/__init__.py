@@ -81,7 +81,8 @@ from ..gui import CENTER, BusyCursor, Button, CancelButton, CenteredSplash, \
     CheckListBox, Color, CopyOrMovePopup, DateAndTimeDialog, DropDown, \
     EventResult, FileOpen, GlobalMenu, HLayout, Label, LayoutOptions, \
     ListBox, Links, MultiChoicePopup, PanelWin, Picture, PureImageButton, \
-    RadioButton, SaveButton, Splitter, Stretch, TabbedPanel, TextArea, \
+    RadioButton, SaveButton, SearchBar, Splitter, Stretch, TabbedPanel, \
+    TextArea, \
     DnDNotebook, TextField, VLayout, WindowFrame, WithMouseEvents, \
     get_shift_down, read_files_from_clipboard_cb, showError, askYes, \
     showWarning, askWarning, showOk, BmpFromStream, init_image_resources, \
@@ -268,6 +269,9 @@ class BashTab(_DetailsViewMixin, SashUIListPanel):
     _details_panel_type = None # type: type
     defaultSashPos = 512
     minimumSize = 256
+    # Set to a hint string to get a search bar above the list (display filter,
+    # see UIList.set_search_text)
+    _search_hint = None
 
     def __init__(self, parent, isVertical=True):
         super(BashTab, self).__init__(parent, isVertical)
@@ -275,8 +279,19 @@ class BashTab(_DetailsViewMixin, SashUIListPanel):
         #--Layout
         HLayout(item_expand=True, item_weight=1,
                 items=[self.detailsPanel]).apply_to(self.right)
-        HLayout(item_expand=True, item_weight=2,
-                items=[self.uiList]).apply_to(self.left)
+        if self._search_hint:
+            self._search_bar = SearchBar(self.left, hint=self._search_hint)
+            self._search_bar.on_text_changed.subscribe(self._on_search_text)
+            VLayout(spacing=4, item_expand=True, items=[
+                self._search_bar,
+                (self.uiList, LayoutOptions(weight=1)),
+            ]).apply_to(self.left)
+        else:
+            HLayout(item_expand=True, item_weight=2,
+                    items=[self.uiList]).apply_to(self.left)
+
+    def _on_search_text(self, search_text):
+        self.uiList.set_search_text(search_text)
 
 #------------------------------------------------------------------------------
 class _ModsUIList(UIList):
@@ -948,7 +963,11 @@ class ModList(_ModsUIList):
     def dndAllow(self):
         msg = u''
         continue_key = u'bash.mods.dnd.column.continue'
-        if self.sort_column not in self._dndColumns:
+        if self._search_text:
+            msg = _('Reordering is disabled while a search filter is '
+                    'active. Clear the search first.')
+            continue_key = 'bash.search.dnd.continue'
+        elif self.sort_column not in self._dndColumns:
             msg = _(u'Reordering mods is only allowed when they are sorted '
                     u'by Load Order.')
         else:
@@ -1909,6 +1928,7 @@ class INIPanel(BashTab):
 #------------------------------------------------------------------------------
 class ModPanel(BashTab):
     keyPrefix = u'bash.mods'
+    _search_hint = _('Search Mods')
     _ui_list_type = ModList
     _details_panel_type = ModDetails
 
@@ -2229,6 +2249,9 @@ class InstallersList(UIList):
 
     def _wb_visible_packages(self):
         """Return visible keys using the *real* BAIN installation order."""
+        if self._search_text: # search results ignore the collapsed groups
+            return [k for k in self.data_store.sorted_keys()
+                    if self._search_match(k)]
         visible = []
         skip_children = False
         for key in self.data_store.sorted_keys():
@@ -2242,10 +2265,11 @@ class InstallersList(UIList):
     def populate_items(self):
         """Fill the list from visible keys, never deleting hidden packages."""
         cols = self.allowed_cols
-        with self.pause_drawing():
+        try:
+          with self.pause_drawing():
             self.mouseTexts.clear()
-            visible = set(self._wb_visible_packages())
             kwargs = self._cache_rui_structs()
+            visible = set(self._wb_vis)
             index = 0
             while index < self.item_count:
                 item = self.GetItem(index)
@@ -2260,6 +2284,31 @@ class InstallersList(UIList):
                                     **kwargs)
             self.SortItems()
             self.autosizeColumns()
+        finally:
+            self._rui_done()
+
+    # build_06 speed fix: the visible set is worked out once per refresh, not
+    # once per row (that made every refresh slow down with the square of the
+    # number of packages).
+    _wb_vis = None
+
+    def _cache_rui_structs(self):
+        self._wb_vis = frozenset(self._wb_visible_packages())
+        return super()._cache_rui_structs()
+
+    def _rui_done(self):
+        self._wb_vis = None
+
+    def _needs_full_populate(self, rdata):
+        # A changed, new or deleted group header changes which rows are
+        # hidden under it, so only then rebuild the whole list.
+        if not self._wb_collapsed_markers or self._search_text:
+            return False
+        def is_marker(k):
+            if (inst := self.data_store.get(k)) is not None:
+                return inst.is_marker
+            return str(k).startswith('==') and str(k).endswith('==')
+        return any(map(is_marker, (*rdata.to_del, *rdata.new_changed())))
 
     def _wb_list_ctrl(self):
         # UIList intentionally keeps this attribute private. This accessor
@@ -2270,7 +2319,9 @@ class InstallersList(UIList):
         # Incremental refreshes must not put a collapsed entry back onscreen.
         if item is None and item_dex is not None:
             item = self.GetItem(item_dex)
-        if item is not None and item not in self._wb_visible_packages():
+        visible = (self._wb_vis if self._wb_vis is not None
+                   else self._wb_visible_packages())
+        if item is not None and item not in visible:
             try:
                 existing = self._get_uil_index(item)
             except KeyError:
@@ -2284,7 +2335,8 @@ class InstallersList(UIList):
         # Collapsible groups only have a meaningful position in install order.
         # With at least one group collapsed, force the visual sort to Order.
         if self._wb_collapsed_markers:
-            visible = set(self._wb_visible_packages())
+            visible = (self._wb_vis if self._wb_vis is not None
+                       else set(self._wb_visible_packages()))
             items = [key for key in (self.data_store if items is None else
                                      items) if key in visible]
             return super()._SortItems('Order', False, items,
@@ -2516,6 +2568,11 @@ class InstallersList(UIList):
         self.panel.ShowPanel(focus_list=True)
 
     def dndAllow(self):
+        if self._search_text:
+            balt.askContinue(self, _('Reordering is disabled while a search '
+                'filter is active. Clear the search first.'),
+                'bash.search.dnd.continue', show_cancel=False)
+            return super(InstallersList, self).dndAllow() # disallow
         if not self.sort_column in self._dndColumns:
             msg = _(u"Drag and drop in the Installer's list is only allowed "
                     u'when the list is sorted by install order')
@@ -3050,6 +3107,7 @@ class InstallersDetails(_SashDetailsPanel):
 
 class InstallersPanel(BashTab):
     """Panel for InstallersTank."""
+    _search_hint = _('Search Installers')
     espmMenu = Links()
     subsMenu = Links()
     keyPrefix = u'bash.installers'
