@@ -409,6 +409,10 @@ def exit_cleanup():
         _release_instance_lock()
         cli = bass.sys_argv # list of cli args
         cmd_line = cli if bass.is_standalone else [sys.executable, *cli]
+        if bass.is_standalone:
+            # PyInstaller one-file: without this the new exe would reuse our
+            # temp folder (_MEIxxxx), which is deleted when we exit
+            os.environ['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
         try:
             import subprocess
             subprocess.Popen(cmd_line, # a list, no need to escape spaces
