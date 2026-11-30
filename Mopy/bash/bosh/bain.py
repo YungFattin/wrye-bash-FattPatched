@@ -32,7 +32,7 @@ import sys
 import time
 from collections import defaultdict
 from collections.abc import Iterable
-from functools import wraps
+from functools import partial, wraps
 from itertools import chain, groupby
 from operator import attrgetter, itemgetter
 from zlib import crc32
@@ -172,9 +172,9 @@ class Installer(ListInfo):
                          'version[ _]?history'}
     re_common_docs = re.compile(f'^(.*)(?:{"|".join(_common_doc_roots)})(.*)$',
                                 re.I)
-    skipExts = frozenset([*readExts, '.py', '.pyc', '.db', '.ace', '.tgz',
-        '.tar', '.gz', '.bz2', '.omod', '.fomod', '.tb2', '.lzma', '.manifest',
-        '.ckm', '.vortex_backup', '.ghost'])
+    skipExts = frozenset([*readExts, '.exe', '.py', '.pyc', '.db', '.ace',
+        '.tgz', '.tar', '.gz', '.bz2', '.omod', '.fomod', '.tb2', '.lzma',
+        '.manifest', '.ckm', '.vortex_backup', '.ghost'])
     commonlyEditedExts = {'.cfg', '.ini', '.modgroups', '.toml', '.txt',
                           '.xml'}
     #--Regular game directories - needs update after bush.game has been set
@@ -695,45 +695,28 @@ class Installer(ListInfo):
     @staticmethod
     def _init_executables_skips(ask_yes):
         def __skipExecutable(checkOBSE, fileLower, full, archiveRoot, dll_size,
-                             crc):
-            badDlls = bass.settings['bash.installers.badDlls']
-            goodDlls = bass.settings['bash.installers.goodDlls']
-            dll_version = [archiveRoot, dll_size, crc]
-            if dll_version in badDlls.get(fileLower, ()): return True
-            if not checkOBSE or dll_version in goodDlls.get(fileLower, ()):
-                return False
-            message = Installer._dllMsg(fileLower, full, archiveRoot,
-                                        badDlls, goodDlls)
-            ##: was balt.Link.Frame <=> None?
-            if not ask_yes(None, message, _('Executable Binary Warning')):
-                badDlls.setdefault(fileLower, []).append(dll_version)
-                return True
-            goodDlls.setdefault(fileLower, []).append(dll_version)
-            return False
-        Installer._executables_process.update(dict.fromkeys(
-            Installer._executables_ext, __skipExecutable))
-
-    @staticmethod
-    def _dllMsg(fileLower, full, archiveRoot, badDlls, goodDlls):
-        message = [_('This package (%(source_package)s) contains an '
-                     'executable binary file (%(executable_name)s). Such '
-                     'files can be malicious and hence you should be very '
-                     'sure you know what this file is and that it is '
-                     'legitimate. Are you sure you want to install this?') % {
-            'source_package': archiveRoot, 'executable_name': full}]
-        if fileLower in goodDlls:
-            message.append(_('You have previously chosen to install an '
-                             'executable binary with the same name, but with '
-                             'a different size, CRC and/or source package '
-                             'name.'))
-        elif fileLower in badDlls:
-            message.append(_('You have previously chosen NOT to install an '
-                             'executable binary with the same name, but with '
-                             'a different size, CRC and/or source archive '
-                             'name.'))
-            message.append(_('Make EXTRA sure you want to install this one '
-                             'before saying yes.'))
-        return '\n\n'.join(message)
+                             crc, exeDir):
+            # BBC Edition: the "Executable Binary Warning" (ask before installing
+            # a .dll/.asi/.jar) is removed, and so are the remembered yes/no
+            # answers (build 06: their code and settings page too).
+            # Executables install silently when they sit in their proper
+            # folder (e.g. Data\OBSE\Plugins); the only rule left is that ones
+            # in any other folder are skipped - except for what a package
+            # laid out as the game folder puts out of Data (FATTB25).
+            return not fileLower.startswith((exeDir, _out_of_data))
+        if bush.game.Se.se_abbrev:
+            _obse = partial(__skipExecutable,
+                    exeDir=(bush.game.Se.plugin_dir.lower() + os_sep))
+            Installer._executables_process['.dll'] = \
+            Installer._executables_process['.dlx'] = _obse
+        if bush.game.Sd.sd_abbrev:
+            _asi = partial(__skipExecutable,
+                   exeDir=(bush.game.Sd.install_dir.lower() + os_sep))
+            Installer._executables_process['.asi'] = _asi
+        if bush.game.Sp.sp_abbrev:
+            _jar = partial(__skipExecutable,
+                   exeDir=(bush.game.Sp.install_dir.lower() + os_sep))
+            Installer._executables_process['.jar'] = _jar
 
     def refreshDataSizeCrc(self, checkOBSE=False, *, splitExt=os.path.splitext,
                            __skip_exts: frozenset[str] = skipExts):
@@ -980,7 +963,8 @@ class Installer(ListInfo):
                 elif hasExtraData and rootLower and rootLower in dataDirsMinus:
                     skipDirFilesAdd(full)
                     continue
-                elif fileExt in __skip_exts:
+                elif fileExt in __skip_exts and not (
+                        in_game_dir and fileExt == '.exe'):
                     skipExtFilesAdd(full)
                     continue
                 # handle execs last - we only ask about those we would install

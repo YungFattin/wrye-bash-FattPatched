@@ -4052,14 +4052,6 @@ def InitSettings(): # this must run first !
     for color_key, color_val in settingDefaults[u'bash.colors'].items():
         if color_key not in settings[u'bash.colors']:
             settings[u'bash.colors'][color_key] = color_val
-    # Import/Export DLL permissions was broken and stored DLLs with a ':'
-    # appended, simply drop those here (worst case some people will have to
-    # re-confirm that they want to install a DLL)
-    for key_suffix in (u'goodDlls', u'badDlls'):
-        dict_key = u'bash.installers.' + key_suffix
-        bass.settings[dict_key] = { # the archives load as str or old Paths
-            k: [[FName(str(str(a))), b, c] for a, b, c in v] for k, v
-            in bass.settings[dict_key].items() if not k.endswith(':')}
     bosh.bain.Installer.init_global_skips(askYes) # must be after loadDefaults - grr #178
     bosh.bain.Installer.init_attributes_process()
     # Plugin encoding used to decode mod string fields
