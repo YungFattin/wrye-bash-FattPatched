@@ -302,45 +302,69 @@ def _warn_missing_bash_dir():
         raise exception.BootError(msg)
 
 #------------------------------------------------------------------------------
-# the mutex handle (Windows) or the lock file path
-_instance_lock = None
-def _another_instance_running():
-    """Return True if another instance of Wrye Bash is running - using the
-    mutex of wx.SingleInstanceChecker (Windows), so other versions see us and
-    we see them, or a lock file holding its PID (elsewhere). Else keep the
-    mutex or lock file till we exit or restart."""
-    global _instance_lock
+# FattPatched: instead of one Wrye Bash for the whole PC (upstream), one per
+# game folder - several game images can be open at once, the same one twice
+# cannot (both would save the same settings and tables, last one wins).
+# The mutex handles (Windows) or lock file paths we hold:
+_instance_locks = []
+_held_lock_names = set()
+def _take_instance_lock(what, path):
+    """Hold a lock named after path. False if another Wrye Bash holds it."""
+    import hashlib
+    key = hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode(
+        'utf-8')).hexdigest()[:16]
+    if (name := f'{what} {key}') in _held_lock_names:
+        return True # we hold it already (restore re-picked the same game)
+    _held_lock_names.add(name)
     if bolt.os_name == 'nt':
         import ctypes
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        _instance_lock = kernel32.CreateMutexW(None, False, 'Wrye Bash')
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        handle = kernel32.CreateMutexW(None, False, f'Wrye Bash {what} {key}')
         # ERROR_ALREADY_EXISTS, or ERROR_ACCESS_DENIED if the other is elevated
-        return ctypes.get_last_error() in (183, 5)
-    lock_path = os.path.join(os.path.expanduser('~'), 'Wrye Bash')
+        if ctypes.get_last_error() in (183, 5):
+            if handle:
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
+            return False
+        _instance_locks.append(handle)
+        return True
+    lock_path = os.path.join(os.path.expanduser('~'),
+                             f'.Wrye Bash {what} {key}')
     try:
         with open(lock_path, encoding='utf-8') as ins:
             os.kill(int(ins.read()), 0) # signal 0 probes, Windows kills!
-        return True
+        return False
     except (OSError, ValueError): # no lock file, or a stale or bad one
         try:
             with open(lock_path, 'w', encoding='utf-8') as out:
                 out.write(f'{os.getpid()}')
-            _instance_lock = lock_path
-            atexit.register(_release_instance_lock)
-        except OSError: # e.g. a folder of that name - not worth stopping boot
+            _instance_locks.append(lock_path)
+            if len(_instance_locks) == 1:
+                atexit.register(_release_instance_lock)
+        except OSError: # not worth stopping boot
             bolt.deprint(f'Could not write {lock_path}', traceback=True)
-        return False
+        return True
+
+def _lock_game_or_quit(bush_game):
+    """Exit with a message if a Wrye Bash is already open for this game."""
+    if not _take_instance_lock('Game', bush_game.gamePath.s):
+        bolt.deprint('Wrye Bash is already open for this game. Exiting.')
+        _show_boot_popup(_('Wrye Bash is already open for this game:') +
+                         f'\n\n{bush_game.gamePath}')
 
 def _release_instance_lock():
     """Let another instance start - when we exit or before we restart."""
-    global _instance_lock
-    if _instance_lock is None: return
-    if bolt.os_name == 'nt':
-        import ctypes
-        ctypes.WinDLL('kernel32').CloseHandle(_instance_lock)
-    else:
-        os.remove(_instance_lock)
-    _instance_lock = None
+    _held_lock_names.clear()
+    while _instance_locks:
+        lock = _instance_locks.pop()
+        if bolt.os_name == 'nt':
+            import ctypes
+            ctypes.WinDLL('kernel32').CloseHandle(ctypes.c_void_p(lock))
+        else:
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
 
 def exit_cleanup():
     # The _()s are safe because the exit_cleanup is only registered in _main,
@@ -509,13 +533,16 @@ def main(opts: Namespace, help_urls):
             wrye_text.genHtml(opts.genHtml)
             print('Done')
             return
-        # before opening the BashBugDump, so a second instance does not
-        # truncate the running one's - it exits once it can tell why, below
-        if not (other_instance := _another_instance_running()):
-            # setup logging - Mopy may not be writable, e.g. Program Files
-            _bugdump_handle = open(os.path.join(os.getcwd(),
-                'BashBugDump.log'), 'w', buffering=1, encoding='utf-8')
-            _install_bugdump() # install the BashBugDump hooks
+        # FattPatched: before opening the BashBugDump - a second Wrye Bash
+        # from this same Mopy folder (another game image) writes its own log
+        # instead of truncating the running one's. The one-per-game check is
+        # done once the game is known (_lock_game_or_quit)
+        bugdump_name = ('BashBugDump.log' if _take_instance_lock(
+            'Mopy', os.getcwd()) else f'BashBugDump-{os.getpid()}.log')
+        # setup logging - Mopy may not be writable, e.g. Program Files
+        _bugdump_handle = open(os.path.join(os.getcwd(), bugdump_name), 'w',
+                               buffering=1, encoding='utf-8')
+        _install_bugdump() # install the BashBugDump hooks
         if (curr_os := platform.system()) not in ('Linux', 'Windows') and \
                 not opts.unsupported:
             raise exception.BootError(f'Wrye Bash only partially supports '
@@ -529,9 +556,6 @@ def main(opts: Namespace, help_urls):
         # its locale once its App is created
         target_lang = opts.language or bass.boot_settings['Boot']['locale']
         bass.active_locale = localize.setup_locale(target_lang)
-        if other_instance: # its message can be translated now
-            bolt.deprint('Only one instance of Wrye Bash can run. Exiting.')
-            _show_boot_popup(_('Only one instance of Wrye Bash can run.'))
         dump_environment() # into the BashBugDump for any error below
         try: # after setup_locale, as its comments are translated
             gen_ini.write_default_bash_ini()
@@ -615,6 +639,7 @@ def _main(opts, detected, restore_):
     gui, balt = _import_wx()
     if not (bush_game := _set_game_ask(opts, *detected)):
         return
+    _lock_game_or_quit(bush_game) # FattPatched: one Wrye Bash per game folder
     if restore_:
         try:
             restore_.restore_settings(bush_game)
@@ -626,6 +651,7 @@ def _main(opts, detected, restore_):
             restore_.restore_ini()
             bush_game = _set_game_ask(opts, *_bush_detect(opts, 'bash.ini'))
             if not bush_game: return # no game chosen
+            _lock_game_or_quit(bush_game) # (no-op if it is the same game)
     from . import bosh
     bosh.initBosh(bush_game)
     # hacky should maybe be somewhere else

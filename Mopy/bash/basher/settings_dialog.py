@@ -20,8 +20,10 @@
 #  https://github.com/wrye-bash
 #
 # =============================================================================
+import copy
 import json
 import os
+import time
 import webbrowser
 from collections import defaultdict
 
@@ -1464,6 +1466,33 @@ class TrustedBinariesPage(_AFixedPage):
 
 # Status Bar ------------------------------------------------------------------
 _user_launchers = {}
+# FattPatched: what launchers.json held when this Wrye Bash last read or
+# wrote it. With one Wrye Bash per game folder several may be open at once,
+# all sharing launchers.json - each saves only what it changed since, see
+# save_user_launchers, so none wipes what another one saved
+_launchers_base = {}
+
+def _read_launchers(json_path) -> dict | None:
+    """Return the launcher settings in json_path, with 'hidden' as a set, or
+    None if there are none - a corrupted file is moved aside, not
+    overwritten, as BashSettings."""
+    try: # utf-8-sig: text editors may add a BOM
+        with open(json_path.s, encoding='utf-8-sig') as ins:
+            rec = json.load(ins)
+        if not isinstance(rec, dict):
+            raise ValueError(f'{json_path} does not hold a JSON object')
+    except FileNotFoundError:
+        return None
+    except ValueError: # moved aside, not overwritten - as BashSettings
+        cor_path = json_path + f' ({bolt.timestamp()}).corrupted'
+        deprint(f'Unable to load {json_path} (moved to '
+                f'"{cor_path.tail}")', traceback=True)
+        json_path.moveTo(cor_path)
+        return None
+    rec = {'predefined': {}, 'custom': {}, 'hidden': ()} | rec
+    rec['hidden'] = {*rec['hidden']}
+    return rec
+
 def user_launchers() -> dict:
     """Return the per-user launcher settings, from launchers.json beside
     boot-settings.toml, which every game and install reads: {'predefined'|
@@ -1472,29 +1501,97 @@ def user_launchers() -> dict:
     and the global launchers hidden in every game. The keys this version
     does not know are kept."""
     if not _user_launchers:
-        _user_launchers.update(predefined={}, custom={}, hidden=())
-        json_path = bass.dirs['user_config'].join('launchers.json')
-        try: # utf-8-sig: text editors may add a BOM
-            with open(json_path.s, encoding='utf-8-sig') as ins:
-                _user_launchers.update(json.load(ins))
-        except FileNotFoundError: pass
-        except ValueError: # moved aside, not overwritten - as BashSettings
-            cor_path = json_path + f' ({bolt.timestamp()}).corrupted'
-            deprint(f'Unable to load {json_path} (moved to '
-                    f'"{cor_path.tail}")', traceback=True)
-            json_path.moveTo(cor_path)
-        _user_launchers['hidden'] = {*_user_launchers['hidden']}
+        _user_launchers.update(_read_launchers(bass.dirs['user_config'].join(
+            'launchers.json')) or {'predefined': {}, 'custom': {},
+                                   'hidden': set()})
+        _launchers_base.clear()
+        _launchers_base.update(copy.deepcopy(_user_launchers))
     return _user_launchers
+
+def _merged_launchers(disk: dict, base: dict, mine: dict) -> dict:
+    """FattPatched: return disk with the changes made here since base applied
+    to it - launcher by launcher, so the ones another Wrye Bash saved
+    meanwhile are kept."""
+    merged = copy.deepcopy(disk)
+    for key in mine.keys() | base.keys():
+        old, new = base.get(key), mine.get(key)
+        if old == new: continue # not changed here - the file's value stands
+        if key not in mine:
+            merged.pop(key, None)
+        elif isinstance(new, dict) and isinstance(old, dict | None) and \
+                isinstance(merged.setdefault(key, {}), dict):
+            old, rec = old or {}, merged[key]
+            for uid in new.keys() | old.keys():
+                if uid not in new:
+                    rec.pop(uid, None) # removed here
+                elif old.get(uid) != new[uid]: # added or edited here
+                    rec[uid] = copy.deepcopy(new[uid])
+        elif isinstance(new, set | list) and isinstance(old, set | list | None):
+            old, have = old or (), merged.get(key) or ()
+            gone = [x for x in old if x not in new]
+            kept = [x for x in have if x not in gone]
+            kept += [x for x in new if x not in old and x not in kept]
+            merged[key] = {*kept} if isinstance(new, set) else kept
+        else:
+            merged[key] = copy.deepcopy(new)
+    return merged
+
+def _lock_launchers(conf_dir):
+    """FattPatched: hold launchers.json.lock while reading and writing
+    launchers.json - (path, handle), or (None, None) if it could not be had
+    within 3 seconds (the change is written anyway rather than lost)."""
+    lock_path, deadline = conf_dir.join('launchers.json.lock').s, \
+        time.time() + 3
+    while True:
+        try:
+            return lock_path, os.open(lock_path,
+                                      os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try: # a lock this old was left by a crash - a save takes ms
+                if time.time() - os.path.getmtime(lock_path) > 10:
+                    os.remove(lock_path)
+                    continue
+            except OSError: pass
+            if time.time() > deadline: return None, None
+            time.sleep(0.05)
+        except OSError:
+            return None, None
 
 def save_user_launchers():
     """Write the per-user launcher settings out - on every change, so that a
-    crash does not lose them."""
+    crash does not lose them. FattPatched: launchers.json is read again and
+    only what this Wrye Bash changed is written into it, so two open at once
+    (one per game folder) never wipe each other's launchers. What the other
+    one saved is taken in here too - its buttons show after a restart."""
     (conf_dir := bass.dirs['user_config']).makedirs()
-    with open(tmp_json := conf_dir.join('launchers.json.tmp').s, 'w',
-              encoding='utf-8') as out:
-        json.dump(user_launchers() | {'hidden': sorted(
-            user_launchers()['hidden'])}, out, indent=1)
-    os.replace(tmp_json, conf_dir.join('launchers.json').s)
+    json_path, mine = conf_dir.join('launchers.json'), user_launchers()
+    lock_path, lock_fd = _lock_launchers(conf_dir)
+    try:
+        disk = _read_launchers(json_path)
+        merged = copy.deepcopy(mine) if disk is None else _merged_launchers(
+            disk, _launchers_base, mine)
+        tmp_json = conf_dir.join(f'launchers.json.{os.getpid()}.tmp').s
+        with open(tmp_json, 'w', encoding='utf-8') as out:
+            json.dump(merged | {'hidden': sorted(merged['hidden'])}, out,
+                      indent=1)
+        os.replace(tmp_json, json_path.s)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+            try: os.remove(lock_path)
+            except OSError: pass
+    # keep the same dicts and set - the callers hold on to them
+    for key, val in merged.items():
+        if isinstance(cur := mine.get(key), dict | set) and \
+                type(cur) is type(val):
+            cur.clear()
+            cur.update(val)
+        else:
+            mine[key] = val
+    for key in [k for k in mine if k not in merged]:
+        del mine[key]
+    _launchers_base.clear()
+    _launchers_base.update(copy.deepcopy(merged))
 
 def launcher_settings(uid, custom=True) -> dict[str, dict[str, str]]:
     """Return where the settings of the launcher uid are kept, as {uid: {key:
