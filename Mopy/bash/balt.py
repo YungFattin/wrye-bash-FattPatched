@@ -1916,6 +1916,11 @@ class Installer_Op(ItemLink):
                 return self._perform_action(progress=progress, rui_data=rin)
         except (CancelError, SkipError):
             return None
+        except StateError as e:
+            # build_06: another program (OMM or a second Wrye Bash) holds the
+            # install lock - say so instead of showing a bug dump
+            self._showError(str(e))
+            return None
         finally:
             if rd_refresh is None:
                 rd_refresh = rin
