@@ -837,6 +837,9 @@ class Installer(ListInfo):
         #--Scan over fileSizeCrcs
         root_path = self.extras_dict.get(u'root_path', u'')
         rootIdex = len(root_path)
+        # BBC Edition: hidden files = {dest path: (size, crc)} in extras_dict
+        hidden_lower = {h.lower() for h in
+                        self.extras_dict.get('hidden_files', ())}
         fm_active = self.extras_dict.get(u'fomod_active', False)
         fm_dict = self.extras_dict.get('fomod_dict_v2', {})
         module_config = os.path.join(u'fomod', u'moduleconfig.xml')
@@ -981,6 +984,14 @@ class Installer(ListInfo):
                 if fileExt in commonlyEditedExts:
                     ##: will track all the txt files in Docs/
                     InstallersData.track(bass.dirs['mods'].join(dest))
+                # BBC Edition: files the user "hid" (like MO2's hide) are not
+                # installed; the package itself is not touched. build 06:
+                # listed on the Skipped tab, so Wrye Bash shows why (the Ext
+                # list: the Dir list would colour the package as 'some files
+                # will not be installed', and hiding is the user's choice)
+                if hidden_lower and dest.lower() in hidden_lower:
+                    skipExtFilesAdd(_('[Hidden]') + f' {full}')
+                    continue
                 #--Save
                 data_sizeCrc[dest] = (cached_size, crc)
                 dest_src[dest] = full
