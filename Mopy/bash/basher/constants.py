@@ -423,8 +423,6 @@ settingDefaults = { # keep current naming format till refactored
     'bash.installers.conflictsReport.showLower': True,
     'bash.installers.conflictsReport.showInactive': False,
     'bash.installers.conflictsReport.showBSAConflicts': True,
-    'bash.installers.goodDlls': {},
-    'bash.installers.badDlls': {},
     'bash.installers.onDropFiles.action': None,
     'bash.installers.commentsSplitterSashPos': 0,
     'bash.installers.import_order.create_markers': True,
