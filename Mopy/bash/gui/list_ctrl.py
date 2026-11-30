@@ -32,6 +32,7 @@ from dataclasses import dataclass
 import wx as _wx
 from wx.lib.mixins.listctrl import ListCtrlAutoWidthMixin
 
+from . import dark_theme
 from .base_components import Color, WithCharEvents, WithMouseEvents, \
     _AComponent, _auto_size_to_wx, _style_font, scaled
 from .events import EventHandler
@@ -281,6 +282,7 @@ class UIListCtrl(WithMouseEvents, WithCharEvents):
             _wx.SystemSettings.GetColour(_wx.SYS_COLOUR_WINDOW))
         self.back_key_priority = backkey_priority
         self.text_key_priority = textkey_priority
+        dark_theme.theme_list(self._native_widget, colors) # BBC: dark themes
 
     # API (beta) -------------------------------------------------------------
     # Internal id <-> item mappings used in wx._controls.ListCtrl.SortItems

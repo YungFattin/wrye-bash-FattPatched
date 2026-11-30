@@ -62,6 +62,7 @@ boot_settings_defaults = {
         'locale': None,
         'last_game': None,
         'dark_mode': None,
+        'dark_theme': None,
     },
 }
 boot_settings = copy.deepcopy(boot_settings_defaults)

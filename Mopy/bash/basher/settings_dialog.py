@@ -220,7 +220,7 @@ class ColorsPage(_AFixedPage): ##: _AScrollablePage breaks the color picker??
         'tweak': _('[INI Edits] %(color_description)s'),
         'default': _('[All] %(color_description)s'),
     }
-    _setting_ids = {'colors', 'dark_mode'}
+    _setting_ids = {'colors', 'dark_mode', 'dark_theme'}
 
     def __init__(self, parent, page_desc):
         super(ColorsPage, self).__init__(parent, page_desc)
@@ -239,6 +239,22 @@ class ColorsPage(_AFixedPage): ##: _AScrollablePage breaks the color picker??
                 dark_label] != (bass.boot_settings['Boot']['dark_mode'] or
                                 'off')))
         self._dark_dropdown.enabled = bolt.os_name == 'nt'
+        # BBC Edition: the colors of dark mode - a boot setting too
+        from ..gui import dark_theme
+        self._dark_themes = {dark_theme.theme_label(t): t
+                             for t in dark_theme.THEME_CHOICES}
+        cur_theme = bass.boot_settings['Boot'].get('dark_theme')
+        self._dark_theme_dropdown = DropDown(self,
+            value=dark_theme.theme_label(cur_theme),
+            choices=[*self._dark_themes],
+            dd_tooltip=_('The colors used when Dark Mode is on. Requires a '
+                         'restart.'))
+        self._dark_theme_dropdown.on_combo_select.subscribe(
+            lambda theme_label: self._mark_setting_changed('dark_theme',
+                self._dark_themes[theme_label] != (
+                    cur_theme if cur_theme in dark_theme.PALETTES else
+                    dark_theme.DEFAULT_THEME)))
+        self._dark_theme_dropdown.enabled = bolt.os_name == 'nt'
         #--DropDown
         def _display_text(k):
             return self._keys_to_tabs[k.split('.')[0]] % {
@@ -271,7 +287,9 @@ class ColorsPage(_AFixedPage): ##: _AScrollablePage breaks the color picker??
             self._page_desc_label,
             HorizontalLine(self),
             HLayout(spacing=6, items=[
-                Label(self, _('Dark Mode:')), self._dark_dropdown]),
+                Label(self, _('Dark Mode:')), self._dark_dropdown,
+                Label(self, _('Dark Mode Theme:')),
+                self._dark_theme_dropdown]),
             HLayout(items=[
                 (self.comboBox, LayoutOptions(expand=True, weight=1)),
                 self.picker]),
@@ -295,6 +313,8 @@ class ColorsPage(_AFixedPage): ##: _AScrollablePage breaks the color picker??
             for btab in TabInfo:
                 if (pan := btab.tab_panel) is not None:
                     pan.RefreshUIColors()
+            from ..gui import dark_theme
+            dark_theme.repaint_lists() # BBC: the empty part of the lists
 
     def _saved_rgb(self, col_key):
         """The color col_key will be saved as."""
@@ -338,6 +358,13 @@ class ColorsPage(_AFixedPage): ##: _AScrollablePage breaks the color picker??
                 dark_label]
             self._request_restart(_('Dark Mode: %(dark_mode)s') % {
                 'dark_mode': dark_label})
+        if self._is_changed('dark_theme'):
+            theme_label = self._dark_theme_dropdown.get_value()
+            # 'default', not None - see the dark mode one
+            bass.boot_settings['Boot']['dark_theme'] = self._dark_themes[
+                theme_label]
+            self._request_restart(_('Dark Mode Theme: %(theme)s') % {
+                'theme': theme_label})
         if self.changes:
             for key, rgb in self.changes.items():
                 bass.settings['bash.colors'][key] = rgb

@@ -111,6 +111,33 @@ def _parse_boot_settings(curr_os: str):
                                                   (bs_setting_default,))[0]
     global _boot_settings
     _boot_settings = bs_file
+    _parse_mopy_boot_settings()
+
+# BBC Edition: dark mode and its theme belong to THIS Wrye Bash (its Mopy
+# folder = one game install), so each install keeps its own look. They are
+# read from Mopy\boot-settings.toml when that file has them, else from the
+# per-user file above (so a new install starts with the user's last look),
+# and are always saved to the Mopy one (the per-user file keeps its old values)
+_MOPY_BOOT_KEYS = ('dark_mode', 'dark_theme')
+_mopy_boot_settings = None
+
+def _parse_mopy_boot_settings():
+    """Read Mopy\\boot-settings.toml (cwd is Mopy by now) over the per-user
+    dark mode settings."""
+    global _mopy_boot_settings
+    from . import ini_files
+    mb_file = ini_files.TomlFile(bolt.GPath(os.getcwd()).join(
+        'boot-settings.toml'), ini_encoding='utf-8')
+    try:
+        section = mb_file.get_ci_settings(missing_ok=True).get('Boot', {})
+    except Exception: # a broken file must never stop the boot
+        bolt.deprint('Could not read Mopy boot-settings.toml', traceback=True)
+        section = {}
+    for bs_setting_key in _MOPY_BOOT_KEYS:
+        if bs_setting_key in section:
+            bass.boot_settings['Boot'][bs_setting_key] = section[
+                bs_setting_key][0]
+    _mopy_boot_settings = mb_file
 
 def _install_bugdump():
     """Replaces sys.stdout/sys.stderr with tees that copy the output into the
@@ -158,19 +185,6 @@ def _import_wx():
     global bash_app
     bash_app = _BaseApp(bass.is_standalone)
     _wx.Log.SetLogLevel(_wx.LOG_Info) # wx 3.3 spams debug messages to stderr
-    # before any window: a boot setting, as the game's settings come later -
-    # shared by every install, so a wx 4.2 one may read it too
-    if bolt.os_name == 'nt' and hasattr(bash_app, 'MSWEnableDarkMode') and (
-            dark := bass.boot_settings['Boot']['dark_mode']) in ('on', 'auto'):
-        class _DarkSettings(_wx.DarkModeSettings):
-            def GetColour(self, index):
-                """Selected list items grey, like tree ones - wx's blue hides
-                their colored text."""
-                if index == _wx.SYS_COLOUR_HIGHLIGHT:
-                    return _wx.Colour(51, 51, 51)
-                return super().GetColour(index)
-        bash_app.MSWEnableDarkMode(_wx.App.DarkMode_Auto if dark == 'auto'
-            else _wx.App.DarkMode_Always, _DarkSettings()) # wx owns it
     if bass.is_standalone:
         # No console on the standalone version, so we have wxPython take
         # over. However, we don't want it to grab the stdout stream (since
@@ -196,6 +210,22 @@ def _import_wx():
         if not gui.askYes(None, warn % {'curr_wx_ver': wxver,
                 'supported_wx_series': '4.3.x'}, title=titl):
             sys.exit() # the user chose not to run Wrye Bash
+    # BBC Edition: here, not right after the App (upstream), as the theme
+    # lives in gui - importing it earlier logs into wx's stdout window in the
+    # standalone. Still before any window but the wx version warning.
+    # before any window: a boot setting, as the game's settings come later -
+    # shared by every install, so a wx 4.2 one may read it too
+    if bolt.os_name == 'nt' and hasattr(bash_app, 'MSWEnableDarkMode') and (
+            dark := (os.environ.get('WB_DARK') and 'on') or # test override
+            bass.boot_settings['Boot']['dark_mode']) in ('on', 'auto'):
+        # BBC Edition: the theme's colours (gui/dark_theme.py) - the default
+        # one keeps upstream's: wx's, with selected list items grey, like
+        # tree ones, as wx's blue hides their colored text
+        from .gui.dark_theme import make_dark_settings
+        theme = os.environ.get('WB_DARK_THEME') or bass.boot_settings[
+            'Boot'].get('dark_theme')
+        bash_app.MSWEnableDarkMode(_wx.App.DarkMode_Auto if dark == 'auto'
+            else _wx.App.DarkMode_Always, make_dark_settings(_wx, theme))
     # load the window icon resources now that we have an app instance
     balt.load_app_icons()
     return gui, balt
@@ -320,7 +350,9 @@ def exit_cleanup():
         'last_game': _("The display name of the last game that was launched "
                        "through Wrye Bash's 'Select Game' dialog."),
         'dark_mode': _("Whether to use a dark color scheme on Windows: 'on', "
-                       "'off', or 'auto' to follow the system setting.")}})
+                       "'off', or 'auto' to follow the system setting."),
+        'dark_theme': _("The colors of dark mode: 'default' or the name of "
+                        "a theme, e.g. 'Solarized Dark'.")}})
     bs_dict, bs_defaults = bass.boot_settings, bass.boot_settings_defaults
     # Write out only the boot settings that have been changed from their
     # defaults - add in comments as well
@@ -328,6 +360,19 @@ def exit_cleanup():
         bs_key: (bs_val, bs_comments[bs_sect].get(bs_key)) for bs_key, bs_val
         in bs_setts.items() if bs_val != bs_defaults[bs_sect][bs_key]
     } for bs_sect, bs_setts in bs_dict.items() if bs_sect in bs_defaults}
+    # BBC Edition: dark mode / theme go to Mopy\boot-settings.toml (this
+    # install's own) - the per-user file only if Mopy is not writable
+    mopy_boot = {k: changed_settings.get('Boot', {}).pop(k) for k in
+                 _MOPY_BOOT_KEYS if k in changed_settings.get('Boot', {})}
+    if mopy_boot and _mopy_boot_settings is not None:
+        try:
+            _mopy_boot_settings.saveSettings({'Boot': mopy_boot})
+            mopy_boot = {}
+        except OSError: # e.g. Program Files
+            bolt.deprint('Could not write Mopy boot-settings.toml',
+                         traceback=True)
+    if mopy_boot:
+        changed_settings.setdefault('Boot', {}).update(mopy_boot)
     # Don't create the folder or file if no settings have been changed yet
     if changed_settings and any(map(bool, changed_settings.values())):
         _boot_settings.abs_path.head.makedirs()
