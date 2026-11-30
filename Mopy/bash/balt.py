@@ -475,6 +475,7 @@ class UIList(PanelWin):
     _copy_paths = False # enable the Ctrl+C shortcut
     _back_key_priority = {'default.bkgd': 0} # maps background keys to priority
     _text_key_priority = {'default.text': 0} # maps text colour to priority
+    _list_font_key = 'bash.font.list_scale' # XL font size setting
 
     def __init__(self, parent, keyPrefix, *, ui_settings, ui_colors,
                  listData=None, panel=None):
@@ -498,6 +499,18 @@ class UIList(PanelWin):
             self.dndAllow, dndFiles=self.__class__._dndFiles,
             dndList=self.__class__._dndList, fnDropFiles=self.OnDropFiles,
             fnDropIndexes=self.OnDropIndexes)
+        # XL Fonts v3: list font is independent of the font in details panes.
+        # In particular, the Installers list needs a larger type size without
+        # scaling its icons or forcing oversized text in the right-hand panes.
+        # build_06: the sizes are settings (Settings > Appearance)
+        list_scale = self._gui_settings.get(self._list_font_key, 1.25)
+        native_list = self.__gList._native_widget
+        system_font = wx.SystemSettings.GetFont(wx.SYS_DEFAULT_GUI_FONT)
+        if system_font.IsOk() and system_font.GetPointSize() > 0:
+            target_size = max(1, round(system_font.GetPointSize() * list_scale))
+            adjusted_font = wx.Font(native_list.GetFont())
+            adjusted_font.SetPointSize(target_size)
+            native_list.SetFont(adjusted_font)
         # Image List: Column sorting order indicators
         # explorer style ^ == ascending
         self.icons.native_init(recreate=False)

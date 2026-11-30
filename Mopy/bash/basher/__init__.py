@@ -2207,6 +2207,8 @@ class InstallersList(UIList):
     status_color = {-20: 'grey', -10: 'red', 0: 'white', 10: 'orange',
                     20: 'yellow', 30: 'green'}
 
+    _list_font_key = 'bash.font.installers_scale' # bigger XL font
+
     @fast_cached_property
     def icons(self):
         return ColorChecks(get_installer_color_checks())
@@ -3829,6 +3831,13 @@ def InitSettings(): # this must run first !
     bosh.bain.Installer.init_attributes_process()
     # Plugin encoding used to decode mod string fields
     bolt.pluginEncoding = bass.settings[u'bash.pluginEncoding']
+    # build_06: the XL whole-window font size is a setting now
+    from ..gui import base_components
+    try:
+        base_components.WB_FONT_SCALE = float(
+            bass.settings['bash.font.all_scale'])
+    except (TypeError, ValueError):
+        pass # keep the built-in 1.10
     init_gui_patchers()
 
 def dark_color(key, rgb):

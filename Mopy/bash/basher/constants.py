@@ -266,6 +266,10 @@ settingDefaults = { # keep current naming format till refactored
     #--Appearance
     'bash.useAltName': True,
     'bash.use_reverse_icons': False,
+    # build_06: XL font sizes, as a factor of the Windows font
+    'bash.font.all_scale': 1.10,
+    'bash.font.list_scale': 1.25,
+    'bash.font.installers_scale': 1.50,
     #--Colors
     'bash.colors': {
         #--Common Colors
