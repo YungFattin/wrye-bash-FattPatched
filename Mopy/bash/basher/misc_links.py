@@ -287,7 +287,8 @@ class _Column(CheckLink, EnabledLink):
         """
         super(_Column, self).__init__()
         self.colName = _text
-        self._text = bass.settings[u'bash.colNames'][_text]
+        # FattPatched: a column without a name entry shows its key, no crash
+        self._text = bass.settings['bash.colNames'].get(_text, _text)
         self._help = _(u"Show/Hide '%(colname)s' column.") % {
             u'colname': self._text}
 
@@ -350,7 +351,7 @@ class _SortBy(RadioLink):
     def __init__(self, _text: str):
         super(_SortBy, self).__init__()
         self.sortCol = _text
-        self._text = bass.settings['bash.colNames'][_text]
+        self._text = bass.settings['bash.colNames'].get(_text, _text)
         self._help = _("Sort by the '%(column_name)s' column.") % {
             'column_name': self._text}
 

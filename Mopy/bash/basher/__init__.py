@@ -2182,6 +2182,15 @@ class SavePanel(BashTab):
 #------------------------------------------------------------------------------
 _localized_last = f"=={_('Last')}=="
 
+def _core_marker(inst):
+    """FattPatched: 'Core' if this archive is kept in the OMM Core library."""
+    try:
+        from .. import omm_core
+        return 'Core' if inst.is_archive and omm_core.in_library(
+            inst.abs_path.s) else ''
+    except Exception:
+        return ''
+
 class InstallersList(UIList):
     column_links = Links()
     context_links = Links()
@@ -2193,6 +2202,7 @@ class InstallersList(UIList):
         'Modified': _ask_info('ftime'),
         'Size'    : _ask_info('fsize'),
         'Files'   : _ask_info('num_of_files'),
+        'Core'    : lambda self, p: _core_marker(self.data_store[p]),
     }
     _back_key_priority = UIList._back_key_priority | {
         k: j for j, k in enumerate(['installers.bkgd.skipped',
@@ -2220,6 +2230,8 @@ class InstallersList(UIList):
         'Size':     _ask_info('size_string', ()),
         'Files':    lambda self, p: self.data_store[p].number_string(
             self.data_store[p].num_of_files),##:_ask_info('num_of_files')(self, p)
+        # FattPatched: 'Core' for archives kept in the OMM Core library
+        'Core':     lambda self, p: _core_marker(self.data_store[p]),
     }
     #--DnD
     _dndList, _dndFiles, _dndColumns = True, True, [u'Order']
@@ -2237,6 +2249,12 @@ class InstallersList(UIList):
         gui_settings = kwargs['ui_settings']
         self._wb_collapsed_markers = set(gui_settings.get(
             self._collapsed_setting, ()))
+        # FattPatched: show the new 'Core' column once for existing settings
+        if not gui_settings.get('bash.installers.core_col_added'):
+            cols = gui_settings.get('bash.installers.cols')
+            if cols is not None and 'Core' not in cols:
+                gui_settings['bash.installers.cols'] = [*cols, 'Core']
+            gui_settings['bash.installers.core_col_added'] = True
         super().__init__(*args, **kwargs)
 
     def _wb_label(self, key):
