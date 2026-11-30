@@ -685,21 +685,13 @@ class Installer(ListInfo):
     def _init_executables_skips(ask_yes):
         def __skipExecutable(checkOBSE, fileLower, full, archiveRoot, dll_size,
                              crc, exeDir):
-            if not fileLower.startswith(exeDir): return True
-            badDlls = bass.settings['bash.installers.badDlls']
-            goodDlls = bass.settings['bash.installers.goodDlls']
-            dll_version = [archiveRoot, dll_size, crc]
-            if dll_version in badDlls.get(fileLower, ()): return True
-            if not checkOBSE or dll_version in goodDlls.get(fileLower, ()):
-                return False
-            message = Installer._dllMsg(fileLower, full, archiveRoot,
-                                        badDlls, goodDlls)
-            ##: was balt.Link.Frame <=> None?
-            if not ask_yes(None, message, _('Executable Binary Warning')):
-                badDlls.setdefault(fileLower, []).append(dll_version)
-                return True
-            goodDlls.setdefault(fileLower, []).append(dll_version)
-            return False
+            # BBC Edition: the "Executable Binary Warning" (ask before installing
+            # a .dll/.asi/.jar) is removed, and so are the remembered yes/no
+            # answers (build 06: their code and settings page too).
+            # Executables install silently when they sit in their proper
+            # folder (e.g. Data\OBSE\Plugins); the only rule left is that ones
+            # in any other folder are skipped.
+            return not fileLower.startswith(exeDir)
         if bush.game.Se.se_abbrev:
             _obse = partial(__skipExecutable,
                     exeDir=(bush.game.Se.plugin_dir.lower() + os_sep))
@@ -713,28 +705,6 @@ class Installer(ListInfo):
             _jar = partial(__skipExecutable,
                    exeDir=(bush.game.Sp.install_dir.lower() + os_sep))
             Installer._executables_process['.jar'] = _jar
-
-    @staticmethod
-    def _dllMsg(fileLower, full, archiveRoot, badDlls, goodDlls):
-        message = [_('This package (%(source_package)s) contains an '
-                     'executable binary file (%(executable_name)s). Such '
-                     'files can be malicious and hence you should be very '
-                     'sure you know what this file is and that it is '
-                     'legitimate. Are you sure you want to install this?') % {
-            'source_package': archiveRoot, 'executable_name': full}]
-        if fileLower in goodDlls:
-            message.append(_('You have previously chosen to install an '
-                             'executable binary with the same name, but with '
-                             'a different size, CRC and/or source package '
-                             'name.'))
-        elif fileLower in badDlls:
-            message.append(_('You have previously chosen NOT to install an '
-                             'executable binary with the same name, but with '
-                             'a different size, CRC and/or source archive '
-                             'name.'))
-            message.append(_('Make EXTRA sure you want to install this one '
-                             'before saying yes.'))
-        return '\n\n'.join(message)
 
     def refreshDataSizeCrc(self, checkOBSE=False, *, splitExt=os.path.splitext,
                            __skip_exts: frozenset[str] = skipExts):

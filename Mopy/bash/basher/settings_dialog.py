@@ -37,7 +37,7 @@ from ..env import join_launcher_args, shellDelete, shellMove, \
     split_launcher_args
 from ..gui import ApplyButton, ATreeMixin, BusyCursor, Button, CancelButton, \
     CheckBox, CheckListBox, ClickableImage, Color, ColorPicker, DialogWindow, \
-    DirOpen, DoubleListBox, DropDown, FileOpen, FileSave, HBoxedLayout, \
+    DirOpen, DropDown, FileOpen, FileSave, HBoxedLayout, \
     HLayout, HorizontalLine, Label, LayoutOptions, ListBox, OkButton, \
     OpenButton, PanelWin, RevertButton, SaveAsButton, SaveButton, \
     ScrollableWindow, Spacer, Stretch, TextArea, TextField, TreePanel, \
@@ -1272,169 +1272,9 @@ class GeneralPage(_AScrollablePage):
             bass.settings[u'bash.restore_scroll_positions'] = new_res_scroll
         super(GeneralPage, self).on_apply()
 
-# Trusted Binaries ------------------------------------------------------------
-class TrustedBinariesPage(_AFixedPage):
-    """Change which binaries are trusted and which aren't."""
-    _dlls_keys = 'bash.installers.goodDlls', 'bash.installers.badDlls'
-
-    def __init__(self, parent, page_desc):
-        super(TrustedBinariesPage, self).__init__(parent, page_desc)
-        self._binaries_list = DoubleListBox(self,
-            left_label=_(u'Trusted Binaries'),
-            right_label=_(u'Untrusted Binaries'),
-            left_btn_tooltip=_(u'Mark the selected binary as trusted.'),
-            right_btn_tooltip=_(u'Mark the selected binary as untrusted.'))
-        self._binaries_list.move_btn_callback = self._check_changed
-        import_btn = OpenButton(self, _('Import…'), btn_tooltip=_(
-            'Import list of allowed/disallowed binaries from a .txt file. '
-            'This also allows more fine-grained control over trusted binary '
-            'versions.'), on_click=self._import_lists)
-        export_btn = SaveAsButton(self, _('Export…'), btn_tooltip=_(
-            'Export list of allowed/disallowed binaries to a .txt file. This '
-            'also allows more fine-grained control over trusted binary '
-            'versions.'), on_click=self._export_lists)
-        self._populate_binaries([bass.settings[k] for k in self._dlls_keys])
-        VLayout(border=6, spacing=4, item_expand=True, items=[
-            self._page_desc_label,
-            HorizontalLine(self),
-            (self._binaries_list, LayoutOptions(weight=1)),
-            HLayout(spacing=4, items=[Stretch(), import_btn, export_btn]),
-        ]).apply_to(self)
-
-    @staticmethod
-    def _merge_versions(dlls, other_dlls):
-        """Return dlls with the versions in other_dlls added. Can't just use
-        sets for this since the versions are lists - of package, size, crc."""
-        return {d: (vers := dlls.get(d, [])) + [
-            v for v in other_dlls.get(d, ()) if v not in vers]
-            for d in (*dlls, *other_dlls)}
-
-    def _get_dlls(self):
-        """Return the trusted and the untrusted binaries as the lists show
-        them - the versions of a binary follow it to the other list."""
-        def _shown(dlls, listed, other_dlls, other_listed):
-            return self._merge_versions(
-                {d: v for d, v in dlls.items() if d in listed},
-                {d: v for d, v in other_dlls.items()
-                 if d not in other_listed})
-        good, bad = self._dlls
-        left = self._binaries_list.left_items
-        right = self._binaries_list.right_items
-        return [_shown(good, left, bad, right), _shown(bad, right, good, left)]
-
-    def _check_changed(self):
-        self._mark_changed(self, self._get_dlls() != [
-            bass.settings[k] for k in self._dlls_keys])
-        self.update_layout()
-
-    def _export_lists(self):
-        textDir = bass.dirs[u'patches']
-        textDir.makedirs()
-        #--File dialog
-        title = _(u'Export list of allowed/disallowed plugin DLLs to:')
-        file_ = bush.game.Se.se_abbrev + u' ' + _(u'DLL permissions') + u'.txt'
-        textPath = FileSave.display_dialog(self, title=title,
-            defaultDir=textDir, defaultFile=file_, wildcard=u'*.txt')
-        if not textPath: return
-        with textPath.open(u'w', encoding=u'utf-8') as out:
-            # Stick a header in there and include the version. Should always be
-            # a comment anyways, but to be sure, put a '#' in front of it
-            out.write(f"# {_('Exported by Wrye Bash v%(wb_version)s')}\n" % {
-                'wb_version': bass.AppVersion})
-            sect_head = [_('Binaries whose installation you have allowed'),
-                         _('Binaries whose installation you have forbidden')]
-            for sect_key, sec_head in zip(['goodDlls', 'badDlls'], sect_head):
-                out.write(f'{sect_key} # {sec_head}\n')
-                dll_dict = bass.settings[f'bash.installers.{sect_key}']
-                if not dll_dict:
-                    out.write(f'# {_("None")}\n')
-                else:
-                    for dll, versions in dll_dict.items():
-                        out.write(f'dll: {dll}:\n')
-                        for i, (v_name, v_size, v_crc) in enumerate(versions):
-                            out.write(f"version {i:02d}: ['{v_name}', "
-                                      f"{v_size:d}, {v_crc:d}]\n")
-
-    def _import_lists(self):
-        textDir = bass.dirs[u'patches']
-        textDir.makedirs()
-        #--File dialog
-        defFile = f'{bush.game.Se.se_abbrev} {_("dll permissions")}.txt'
-        title = _(u'Import list of allowed/disallowed plugin DLLs from:')
-        textPath = FileOpen.display_dialog(self,title=title,
-            defaultDir=textDir, defaultFile=defFile, wildcard=u'*.txt')
-        if not textPath: return
-        msg = _('Merge permissions from file with current dll permissions?')
-        msg += '\n' + _("('No' Replaces current permissions instead.)")
-        replace = not askYes(Link.Frame, msg, _('Merge permissions?'))
-        try:
-            with textPath.open_bom() as ins:
-                good, bad = {}, {}
-                current = versions = None
-                for line in ins:
-                    line = line.strip()
-                    if line.startswith(u'goodDlls'):
-                        current = good
-                    elif line.startswith(u'badDlls'):
-                        current = bad
-                    elif line.startswith(u'dll:'):
-                        if current is None:
-                            raise SyntaxError(u'Missing "goodDlls" or '
-                                              u'"badDlls" statement before '
-                                              u'"dll" statement')
-                        dll = line.split(':', 1)[1].strip(': ').lower()
-                        versions = current.setdefault(dll.replace(
-                            '/', os.sep).replace('\\', os.sep), [])
-                    elif line.startswith(u'version'):
-                        if versions is None:
-                            raise SyntaxError(u'Missing "dll" statement '
-                                              u'before "version" statement')
-                        ver = line.split(':', 1)[1].strip()
-                        try:
-                            # strip leading '[' and trailing ']' - see
-                            # _export_lists. Names may hold commas
-                            inst_name, inst_size, inst_crc = map(str.strip,
-                                ver[1:-1].rsplit(',', 2))
-                            # versions before 309 wrote u'name' and 1L
-                            versions.append([
-                                paths.FName(inst_name.lstrip('u')[1:-1]),
-                                int(inst_size.rstrip('L')),
-                                int(inst_crc.rstrip('L'))])
-                        except ValueError:
-                            raise SyntaxError('Invalid format: expected '
-                                              '"version: [name, size, crc]"')
-            self._populate_binaries([good, bad] if replace else [
-                *map(self._merge_versions, self._get_dlls(), (good, bad))])
-        except UnicodeError:
-            msg = _('Wrye Bash could not load %(import_file)s, because it '
-                    'is not saved in UTF-8 format. Please resave it in UTF-8 '
-                    'format and try again.') % {'import_file': textPath}
-            showError(self, msg)
-        except SyntaxError:
-            deprint(f'Error reading {textPath}', traceback=True)
-            msg = _('Wrye Bash could not load %(import_file)s, because '
-                    'there was an error in the format of the file.') % {
-                'import_file': textPath}
-            showError(self, msg)
-        finally:
-            self._check_changed()
-
-    def on_apply(self):
-        for dlls_key, dlls in zip(self._dlls_keys, self._get_dlls()):
-            bass.settings[dlls_key] = dlls
-        self._mark_changed(self, False)
-
-    def _populate_binaries(self, dlls):
-        self._dlls = dlls # the trusted and the untrusted, with their versions
-        self._binaries_list.left_items, self._binaries_list.right_items = map(
-            list, dlls)
-
-    @staticmethod
-    def should_appear():
-        # Currently we only allow a few special types of binaries
-        return bool(bush.game.Sd.sd_abbrev or
-                    bush.game.Se.se_abbrev or
-                    bush.game.Sp.sp_abbrev)
+# Trusted Binaries: removed in FattPatched (BBC build_07 dropped the
+# 'Executable Binary Warning'; build 06 removed the page that edited its
+# remembered answers, which nothing read any more)
 
 # Status Bar ------------------------------------------------------------------
 _user_launchers = {}
@@ -1927,7 +1767,6 @@ _settings_pages = {
     _(u'Confirmations'): ConfirmationsPage,
     _(u'General'): GeneralPage,
     _('Status Bar'): StatusBarPage,
-    _(u'Trusted Binaries'): TrustedBinariesPage,
 }
 
 _page_descriptions = {
@@ -1951,9 +1790,6 @@ _page_descriptions = {
     _('Status Bar'):
         _('Manage the status bar launchers, hide its buttons and change '
           'how they look.'),
-    _(u'Trusted Binaries'):
-        _(u'Change which binaries (DLLs, EXEs, etc.) you trust. Untrusted '
-          u'binaries will be skipped by BAIN when installing packages.')
 }
 
 # Anchor refs into the WB Advanced Readme
@@ -1965,5 +1801,4 @@ _page_anchors = defaultdict(lambda: u'settings', {
     _(u'Backups'): u'settings-backups',
     _(u'Confirmations'): u'settings-confirmations',
     _(u'General'): u'settings-general',
-    _(u'Trusted Binaries'): u'settings-trusted-binaries',
 })
