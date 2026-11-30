@@ -107,6 +107,12 @@ def shellDelete(files: Iterable[Path], parent: _TShellWindow = None, *,
                 ask_confirm: _ConfirmationPrompt=None, recycle=False,
                 __shell=True):
     operate = file_operation if __shell else _default_file_operation
+    if not recycle:
+        # FattPatched: hard-linked (OMM Core / shared) files are removed by
+        # name first, so the shell never clears their shared read-only flag
+        from .. import omm_core
+        files = omm_core.remove_shared_first(list(files))
+        if not files: return {}
     srcs_dsts = dict.fromkeys(files, empty_path)
     try:
         return operate(FileOperationType.DELETE, srcs_dsts, allow_undo=recycle,

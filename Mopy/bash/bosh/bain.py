@@ -40,7 +40,7 @@ from zlib import crc32
 from . import DataStore, InstallerConverter, ModInfos, common_image_exts, \
     best_ini_files, data_tracking_stores
 from . import state_sync
-from .. import archives, bass, bolt, bush, env
+from .. import archives, bass, bolt, bush, env, omm_core
 from ..archives import compress7z, defaultExt, extract7z, list_archive, \
     readExts
 from ..bolt import AFile, AFileInfo, CIstr, DefaultFNDict, FName, \
@@ -171,7 +171,8 @@ class Installer(ListInfo):
                                 re.I)
     skipExts = frozenset([*readExts, '.exe', '.py', '.pyc', '.db', '.ace',
         '.tgz', '.tar', '.gz', '.bz2', '.omod', '.fomod', '.tb2', '.lzma',
-        '.manifest', '.ckm', '.vortex_backup', '.ghost'])
+        '.manifest', '.ckm', '.vortex_backup', '.ghost',
+        '.omm-core-tmp']) # FattPatched: half-done safe-write temp files
     # BBC Edition: named files (lower case, file name only, any folder) that
     # are let past skipExts. Everything else in skipExts stays blocked.
     skip_ext_exempt_names = frozenset({
@@ -1320,7 +1321,20 @@ class _InstallerPackage(Installer, AFileInfo):
         try:
             if data_sizeCrcDate_update:
                 fs_operation = env.shellMove if unpackDir else env.shellCopy
-                fs_operation(sources_dests, progress.getParent())
+                # FattPatched (OMM Core): every file goes in under a temp
+                # name and is swapped in, so a file shared with other images
+                # is never written into; Core packages' shareable files
+                # become links to the Core store
+                size_crc = {os.path.normcase(dp.s): (s, c) for s, c, dp in
+                            data_sizeCrcDate_update.values()}
+                res = omm_core.deploy(sources_dests, move=bool(unpackDir),
+                    base_dir=bass.dirs['mods'].s, size_crc=size_crc,
+                    shareable=self.core_shareable(),
+                    fallback=lambda sd: fs_operation(sd,
+                                                     progress.getParent()))
+                for dp in res['refused']:
+                    data_sizeCrcDate_update = bolt.LowerDict({k: v for k, v
+                        in data_sizeCrcDate_update.items() if v[2] != dp})
         finally: # clean up unpack dir if we're an archive
             if unpackDir:
                 cleanup_temp_dir(unpackDir)
@@ -1341,6 +1355,15 @@ class _InstallerPackage(Installer, AFileInfo):
 
     def _install_source_args(self, dest_src, progress):
         raise NotImplementedError
+
+    def core_shareable(self):
+        """FattPatched: True if this package's shareable files may be shared
+        through the OMM Core - only archives kept in the Core installer
+        library (they are the recovery source, CORE.md 5)."""
+        try:
+            return self.is_archive and omm_core.in_library(self.abs_path.s)
+        except OSError:
+            return False
 
     def list_package(self, log):
         raise NotImplementedError
@@ -1626,8 +1649,15 @@ class InstallerArchive(_InstallerPackage):
             elif key == u'Method':
                 if filepath and not isdir_ and filepath != \
                         self.abs_path.s:
-                    fileSizeCrcs.append((filepath, listed_size, listed_crc))
-                    cumCRC += listed_crc
+                    # FattPatched: refuse paths that climb out (..),
+                    # absolute paths and Windows reserved names
+                    if why := omm_core.unsafe_rel_path(filepath):
+                        deprint(f'{self}: refused archive path {filepath!r}'
+                                f' ({why})')
+                    else:
+                        fileSizeCrcs.append((filepath, listed_size,
+                                             listed_crc))
+                        cumCRC += listed_crc
                 filepath = listed_size = listed_crc = isdir_ = 0
         try:
             list_archive(self.abs_path, _parse_archive_line)
@@ -2806,7 +2836,8 @@ class InstallersData(DataStore):
                 continue
             # Re-write the tweak. Use UTF-8 so that we can localize the
             # comment at the top
-            with tweakPath.open('w', encoding='utf-8') as ini_:
+            with omm_core.open_for_write(tweakPath.s, 'w',
+                                         encoding='utf-8') as ini_:
                 msg = _('INI Tweak created by Wrye Bash %(wb_version)s, using '
                         'settings from old file.')
                 ini_.write(f'; {msg}\n\n' % {'wb_version': bass.AppVersion})
