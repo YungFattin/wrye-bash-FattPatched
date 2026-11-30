@@ -498,6 +498,18 @@ class UIList(PanelWin):
             self.dndAllow, dndFiles=self.__class__._dndFiles,
             dndList=self.__class__._dndList, fnDropFiles=self.OnDropFiles,
             fnDropIndexes=self.OnDropIndexes)
+        # XL Fonts v3: list font is independent of the font in details panes.
+        # In particular, the Installers list needs a larger type size without
+        # scaling its icons or forcing oversized text in the right-hand panes.
+        list_scale = (1.50 if self.__class__.__name__ == 'InstallersList'
+                      else 1.25)
+        native_list = self.__gList._native_widget
+        system_font = wx.SystemSettings.GetFont(wx.SYS_DEFAULT_GUI_FONT)
+        if system_font.IsOk() and system_font.GetPointSize() > 0:
+            target_size = max(1, round(system_font.GetPointSize() * list_scale))
+            adjusted_font = wx.Font(native_list.GetFont())
+            adjusted_font.SetPointSize(target_size)
+            native_list.SetFont(adjusted_font)
         # Image List: Column sorting order indicators
         # explorer style ^ == ascending
         self.icons.native_init(recreate=False)
