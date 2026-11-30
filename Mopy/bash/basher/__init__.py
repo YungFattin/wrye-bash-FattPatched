@@ -3762,6 +3762,67 @@ class BashFrame(WindowFrame):
         """Sets status bar info field."""
         self.statusBar.set_sb_text(infoTxt, field, show_panel=show_panel)
 
+    # Keeping the BAIN state in step with other programs (OIM+) ---------------
+    def start_state_sync(self):
+        """Once a second: save our own Installers changes (so other programs
+        see them), adopt changes other programs saved, and write a heartbeat
+        that tells them a synced Wrye Bash is open."""
+        import wx # basher is the GUI layer, wx is imported anyway
+        # build_06: the GUI must not freeze for 90 seconds waiting for the
+        # install lock - give up after 3 and tell the user (Installer_Op)
+        bosh.state_sync.ActionLock.default_timeout = 3.0
+        self._sync_beat = 0
+        self._write_beat() # "I am open" from startup, not once Installers load
+        def tick():
+            try:
+                self.sync_installers_state()
+            except Exception:
+                deprint('Installers state sync failed', traceback=True)
+            finally:
+                wx.CallLater(1000, tick)
+        wx.CallLater(1000, tick)
+
+    def _write_beat(self):
+        """Write the heartbeat file, saying whether the package list is
+        loaded yet (it is loaded lazily, after startup)."""
+        try:
+            panel = self.iPanel
+            loaded = bool(panel is not None and panel.listData.dat_loaded and
+                          settings['bash.installers.enabled'])
+            bosh.state_sync.write_heartbeat(
+                bass.dirs['bainData'].s, 'Wrye Bash', bass.AppVersion, loaded)
+        except Exception:
+            deprint('Writing the sync heartbeat failed', traceback=True)
+
+    def sync_installers_state(self, from_refresh=False):
+        # the heartbeat comes first and does not wait for the Installers: it
+        # only says "a synced Wrye Bash is open" (+ whether it has loaded them)
+        self._sync_beat += 1
+        if self._sync_beat % 2 == 1:
+            self._write_beat()
+        panel = self.iPanel
+        if panel is None: return
+        # not while a refresh or one of our dialogs runs (RefreshData and the
+        # dialogs are balt.conversations) - except RefreshData's own call
+        if balt.conversation_depth and not from_refresh: return
+        idata = panel.listData
+        if (not idata.dat_loaded or idata.op_depth or panel.refreshing or
+                not settings['bash.installers.enabled']): return
+        folder = idata.bash_dir.s
+        if bosh.state_sync.lock_holder(folder): return # another program is
+        # installing right now - we pick the result up on a later tick
+        if idata.external_change() and not idata.hasChanged:
+            changed = idata.sync_external()
+            panel.uiList.RefreshUI()
+            if (ml := self.all_uilists.get(bosh.modInfos)) is not None:
+                ml.RefreshUI() # the Installer column
+            deprint(f'Adopted Installers changes made elsewhere '
+                    f'({len(changed)} packages)')
+        elif idata.hasChanged:
+            # our own pending changes win over a change made in the same
+            # second elsewhere (very unlikely) - publish them
+            idata.save_pickle()
+
     # Events ------------------------------------------------------------------
     def _on_app_activation(self, app_active):
         """The user came back from another app - our own dialogs and Progress
@@ -3780,6 +3841,11 @@ class BashFrame(WindowFrame):
     def RefreshData(self, booting=False):
         """Refresh all data - posted on activation, called on boot."""
         self._data_stale = False
+        if not booting: # adopt what other programs did while we were away
+            try:
+                self.sync_installers_state(from_refresh=True)
+            except Exception:
+                deprint('Installers state sync failed', traceback=True)
         #--UPDATES-----------------------------------------
         #--Config helpers
         bosh.lootDb.refreshBashTags()
