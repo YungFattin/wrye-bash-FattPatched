@@ -175,6 +175,11 @@ class Installer(ListInfo):
     skipExts = frozenset([*readExts, '.exe', '.py', '.pyc', '.db', '.ace',
         '.tgz', '.tar', '.gz', '.bz2', '.omod', '.fomod', '.tb2', '.lzma',
         '.manifest', '.ckm', '.vortex_backup', '.ghost'])
+    # BBC Edition: named files (lower case, file name only, any folder) that
+    # are let past skipExts. Everything else in skipExts stays blocked.
+    skip_ext_exempt_names = frozenset({
+        'crashloggerhelper.exe', # Crash Logger's helper, sits beside its DLL
+    })
     commonlyEditedExts = {'.cfg', '.ini', '.modgroups', '.toml', '.txt',
                           '.xml'}
     #--Regular game directories - needs update after bush.game has been set
@@ -964,7 +969,9 @@ class Installer(ListInfo):
                     skipDirFilesAdd(full)
                     continue
                 elif fileExt in __skip_exts and not (
-                        in_game_dir and fileExt == '.exe'):
+                        in_game_dir and fileExt == '.exe') and \
+                        os.path.basename(fileLower) not in \
+                        Installer.skip_ext_exempt_names:
                     skipExtFilesAdd(full)
                     continue
                 # handle execs last - we only ask about those we would install
@@ -2514,7 +2521,8 @@ class InstallersData(DataStore):
                     if rpFile.lower() in non_ghosts: # limbo ghosts skip them
                         continue
                     low = rpFile[rpFile.rfind('.'):].lower()
-                if low in Installer.skipExts: continue
+                if low in Installer.skipExts and rpFile.lower() not in \
+                        Installer.skip_ext_exempt_names: continue
                 try:
                     modInfo = modInfos[rpFile] # modInfos MUST BE UPDATED
                     non_ghosts.add(rpFile.lower())
