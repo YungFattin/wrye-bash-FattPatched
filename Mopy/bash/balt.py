@@ -611,17 +611,43 @@ class UIList(PanelWin):
                 item_dex = self._get_uil_index(item)
             except KeyError: # item is not present, so inserting
                 item_dex = None
+        if self._search_text and not self._search_match(item):
+            # filtered out by the search bar - make sure it is not shown
+            if item_dex is not None:
+                self.__gList.RemoveItemAt(item_dex)
+            return
         _inf, df = self.set_item_format(item, **ui_kwargs)
         self.__gList.insert_update_item(df, item_dex, item, allow_cols)
+
+    # Search bar filter -------------------------------------------------------
+    # Display-only, like the XL marker groups: nothing in the data store is
+    # changed, rows that do not match are just not shown. Lower case, words
+    # are AND-ed. See BashTab.
+    _search_text = ''
+
+    def set_search_text(self, text):
+        """Filter the displayed rows to those whose name contains every word
+        of text. Empty text shows everything."""
+        text = text.strip().lower()
+        if text != self._search_text:
+            self._search_text = text
+            self.populate_items()
+
+    def _search_match(self, item):
+        if not self._search_text:
+            return True
+        name = str(item).lower()
+        return all(word in name for word in self._search_text.split())
 
     def populate_items(self):
         """Sort items and populate entire list."""
         # Make sure to freeze/thaw, all the insert_update_item calls make the
         # GUI lag
         cols = self.allowed_cols # property, calculate once
-        with self.pause_drawing():
+        try:
+          with self.pause_drawing():
             self.mouseTexts.clear()
-            items = set(self.data_store)
+            items = {i for i in self.data_store if self._search_match(i)}
             ui_kwargs = self._cache_rui_structs()
             #--Update existing items.
             index = 0
@@ -638,9 +664,19 @@ class UIList(PanelWin):
             #--Sort
             self.SortItems()
             self.autosizeColumns()
+        finally:
+            self._rui_done()
 
     def _cache_rui_structs(self):
         return {}
+
+    def _rui_done(self):
+        """Called when a refresh that used _cache_rui_structs is over."""
+
+    def _needs_full_populate(self, rdata) -> bool:
+        """True if an incremental refresh with rdata could leave the list
+        showing the wrong rows (e.g. a group header changed)."""
+        return False
 
     _same_item = object()
     @final
@@ -653,24 +689,32 @@ class UIList(PanelWin):
             rdata.redraw and delete the items in rdata.to_del. Else,
             entirely repopulate this UIList.
         :param focus_list: If True, focus this UIList."""
-        if rdata is None or getattr(self, '_wb_collapsed_markers', None):
-            # XL Groups: hiding rows requires a complete visual
-            # reconciliation when changed/added entries arrive.
+        if rdata is None or self._needs_full_populate(rdata):
             self.populate_items()
         else: # a RefrData instance
+            # build_06: the search bar and the XL groups no longer force a
+            # full repopulate - PopulateItem already hides rows that are
+            # filtered out, so only the changed rows are touched.
             ui_kwargs = self._cache_rui_structs()
             cols = self.allowed_cols # property, calculate once
             # Make sure to freeze/thaw, all the insert_update_item calls make
             # the GUI lag
-            with self.pause_drawing():
-                for d in rdata.to_del:
-                    self.__gList.RemoveItemAt(self._get_uil_index(d))
-                for upd in (modified := rdata.new_changed()):
-                    self.PopulateItem(None, upd, allow_cols=cols, **ui_kwargs)
-                #--Sort
-                if modified: # if we only deleted items sorting does not change
-                    self.SortItems()
-                self.autosizeColumns()
+            try:
+                with self.pause_drawing():
+                    for d in rdata.to_del:
+                        try:
+                            self.__gList.RemoveItemAt(self._get_uil_index(d))
+                        except KeyError:
+                            pass # hidden by the search bar or a group
+                    for upd in (modified := rdata.new_changed()):
+                        self.PopulateItem(None, upd, allow_cols=cols,
+                                          **ui_kwargs)
+                    #--Sort
+                    if modified: # if we only deleted items sorting does not change
+                        self.SortItems()
+                    self.autosizeColumns()
+            finally:
+                self._rui_done()
         # refresh details
         if detail_item is None:
             self.panel.ClearDetails()
@@ -1127,8 +1171,10 @@ class UIList(PanelWin):
         defaultKey = _mk_key(self.default_sort_col)
         defSort = col == self.default_sort_col
         # always apply default sort
-        items = sorted(self.data_store if items is None else items,
-                       key=defaultKey, reverse=defSort and reverse)
+        if items is None: # with a search active, only sort what is displayed
+            items = ([k for k in self.data_store if self._search_match(k)]
+                     if self._search_text else self.data_store)
+        items = sorted(items, key=defaultKey, reverse=defSort and reverse)
         if not defSort: items.sort(key=_mk_key(col), reverse=reverse)
         if sortSpecial:
             for lamda in self._extra_sortings: lamda(self, items)
