@@ -2194,7 +2194,7 @@ class InstallersList(UIList):
     #--Labels
     labels = {
         # Special handling to allow ==Last== to be shown translated to the user
-        'Package': lambda self, p: _localized_last if p == '==Last==' else p,
+        'Package': lambda self, p: self._wb_label(p),
         'Order':    _ask_info('order', wrap=str),
         'Modified': _ask_info('ftime', wrap=format_date),
         'Size':     _ask_info('size_string', ()),
@@ -2206,6 +2206,94 @@ class InstallersList(UIList):
     #--GUI
     status_color = {-20: 'grey', -10: 'red', 0: 'white', 10: 'orange',
                     20: 'yellow', 30: 'green'}
+
+    # XL Groups: existing BAIN markers act as one-level collapse headers.
+    # This is display-only: no InstallerData entries or install orders are
+    # changed by hiding rows. Double-click a marker to toggle it.
+    _collapsed_setting = 'bash.installers.xl_collapsed_markers'
+
+    def __init__(self, *args, **kwargs):
+        gui_settings = kwargs['ui_settings']
+        self._wb_collapsed_markers = set(gui_settings.get(
+            self._collapsed_setting, ()))
+        super().__init__(*args, **kwargs)
+
+    def _wb_label(self, key):
+        if key == '==Last==':
+            return _localized_last
+        if self.data_store[key].is_marker:
+            return ('▸ ' if str(key) in self._wb_collapsed_markers
+                    else '▾ ') + str(key)
+        return key
+
+    def _wb_visible_packages(self):
+        """Return visible keys using the *real* BAIN installation order."""
+        visible = []
+        skip_children = False
+        for key in self.data_store.sorted_keys():
+            if self.data_store[key].is_marker:
+                visible.append(key)
+                skip_children = str(key) in self._wb_collapsed_markers
+            elif not skip_children:
+                visible.append(key)
+        return visible
+
+    def populate_items(self):
+        """Fill the list from visible keys, never deleting hidden packages."""
+        cols = self.allowed_cols
+        with self.pause_drawing():
+            self.mouseTexts.clear()
+            visible = set(self._wb_visible_packages())
+            kwargs = self._cache_rui_structs()
+            index = 0
+            while index < self.item_count:
+                item = self.GetItem(index)
+                if item not in visible:
+                    self._wb_list_ctrl().RemoveItemAt(index)
+                else:
+                    UIList.PopulateItem(self, index, allow_cols=cols, **kwargs)
+                    visible.discard(item)
+                    index += 1
+            for item in visible:
+                UIList.PopulateItem(self, None, item, allow_cols=cols,
+                                    **kwargs)
+            self.SortItems()
+            self.autosizeColumns()
+
+    def _wb_list_ctrl(self):
+        # UIList intentionally keeps this attribute private. This accessor
+        # isolates the otherwise unavoidable internal API dependency.
+        return self._UIList__gList
+
+    def PopulateItem(self, item_dex, item=None, allow_cols=None, **kwargs):
+        # Incremental refreshes must not put a collapsed entry back onscreen.
+        if item is None and item_dex is not None:
+            item = self.GetItem(item_dex)
+        if item is not None and item not in self._wb_visible_packages():
+            try:
+                existing = self._get_uil_index(item)
+            except KeyError:
+                pass
+            else:
+                self._wb_list_ctrl().RemoveItemAt(existing)
+            return
+        return super().PopulateItem(item_dex, item, allow_cols, **kwargs)
+
+    def _SortItems(self, col, reverse=False, items=None, sortSpecial=True):
+        # Collapsible groups only have a meaningful position in install order.
+        # With at least one group collapsed, force the visual sort to Order.
+        if self._wb_collapsed_markers:
+            visible = set(self._wb_visible_packages())
+            items = [key for key in (self.data_store if items is None else
+                                     items) if key in visible]
+            return super()._SortItems('Order', False, items,
+                                      sortSpecial=False)
+        return super()._SortItems(col, reverse, items, sortSpecial)
+
+    def SortItems(self, column=None, reverse='CURRENT'):
+        if self._wb_collapsed_markers:
+            column, reverse = 'Order', False
+        return super().SortItems(column, reverse)
 
     @fast_cached_property
     def icons(self):
@@ -2234,13 +2322,47 @@ class InstallersList(UIList):
 
     #--Drag and Drop-----------------------------------------------------------
     def OnDropIndexes(self, indexes, newPos):
-        # See if the column is reverse sorted first
+        if self._wb_collapsed_markers:
+            # newPos is a *visible* index, not the underlying BAIN order.
+            # A collapsed marker carries its entire hidden section along.
+            ordered = self.data_store.sorted_keys()
+            shown = self._wb_visible_packages()
+            selected = self.GetSelected()
+            moving = set(selected)
+            for key in selected:
+                if (self.data_store[key].is_marker and
+                        str(key) in self._wb_collapsed_markers):
+                    i = ordered.index(key) + 1
+                    while (i < len(ordered) and
+                           not self.data_store[ordered[i]].is_marker):
+                        moving.add(ordered[i])
+                        i += 1
+            moving_keys = [k for k in ordered if k in moving]
+            if not moving_keys:
+                return
+            # build_06 drag fix: newPos counts rows of the visible list *with
+            # the dragged rows already taken out* (the list control works it
+            # out that way). The old code indexed the list *with* the dragged
+            # rows still in it, so a drag downwards landed above the pointer.
+            remaining = [k for k in ordered if k not in moving]
+            shown_rest = [k for k in shown if k not in moving]
+            if newPos >= len(shown_rest):
+                target_index = len(remaining) # dropped below the last row
+            else:
+                target = shown_rest[max(0, newPos)]
+                if target not in remaining:
+                    return
+                target_index = remaining.index(target)
+            self.data_store.moveArchives(moving_keys, target_index,
+                                         ref_norm=True)
+            self.RefreshUI()
+            return
+        # Original Wrye Bash drag-and-drop implementation follows.
         column = self.sort_column
-        reverse = self.colReverse.get(column,False)
+        reverse = self.colReverse.get(column, False)
         if reverse:
             newPos = self.item_count - newPos - 1 - (indexes[-1] - indexes[0])
             if newPos < 0: newPos = 0
-        # Move the given indexes to the new position
         self.data_store.moveArchives(self.GetSelected(), newPos, ref_norm=True)
         self.RefreshUI()
 
@@ -2427,17 +2549,16 @@ class InstallersList(UIList):
         inst = self._get_info_clicked(lb_dex_and_flags)
         if not inst: return
         if inst.is_marker:
-            # Double click on a marker - select all items below it in install
-            # order, up to the next marker
-            sorted_ = self._SortItems(col=u'Order', sortSpecial=False)
-            new = []
-            for nextItem in sorted_[inst.order + 1:]:
-                if self.data_store[nextItem].is_marker:
-                    break
-                new.append(nextItem)
-            if new:
-                self.SelectItemsNoCallback(new)
-                self.SelectItem((new[-1])) # show details for the last one
+            # Toggle this BAIN group at the actual double-click handler.
+            # The original group-selection behavior is deliberately replaced.
+            marker_key = str(inst.fn_key)
+            if marker_key in self._wb_collapsed_markers:
+                self._wb_collapsed_markers.remove(marker_key)
+            else:
+                self._wb_collapsed_markers.add(marker_key)
+            self._gui_settings[self._collapsed_setting] = sorted(
+                self._wb_collapsed_markers)
+            self.RefreshUI(detail_item=inst.fn_key, focus_list=False)
         else:
             # Double click on a package - open the package
             self.OpenSelected(selected=[inst.fn_key])

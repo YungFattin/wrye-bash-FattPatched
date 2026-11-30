@@ -652,7 +652,9 @@ class UIList(PanelWin):
             rdata.redraw and delete the items in rdata.to_del. Else,
             entirely repopulate this UIList.
         :param focus_list: If True, focus this UIList."""
-        if rdata is None:
+        if rdata is None or getattr(self, '_wb_collapsed_markers', None):
+            # XL Groups: hiding rows requires a complete visual
+            # reconciliation when changed/added entries arrive.
             self.populate_items()
         else: # a RefrData instance
             ui_kwargs = self._cache_rui_structs()
