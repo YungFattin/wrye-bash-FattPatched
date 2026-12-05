@@ -593,7 +593,14 @@ class ModInfo(_WithMastersInfo):
         """Check if the plugin contains any FormIDs out of the range of
         the named scale flag."""
         num_masters = len(self.masterNames)
-        mask = bush.game.plugin_flags[pf_name].fid_mask
+        pflag = bush.game.plugin_flags[pf_name]
+        mask = pflag.fid_mask
+        # FattPatched ESL: OblivionESL also drops new records numbered
+        # 0x001-0x7FF (0 is kept, e.g. the TES4 header itself)
+        if lo := getattr(pflag, 'fid_min', 0):
+            return self._scan_fids(lambda header_fid: header_fid.mod_dex >=
+                num_masters and (obj := header_fid.object_dex) != 0 and not
+                lo <= obj <= mask)
         return self._scan_fids(lambda header_fid: header_fid.mod_dex >=
             num_masters and header_fid.object_dex > mask)
 
@@ -1454,7 +1461,38 @@ class SaveInfo(_WithMastersInfo):
                 return [*map(FName, xse_cosave.get_master_list())]
         # Fall back on the regular masters - either the cosave is unnecessary,
         # doesn't exist or isn't accurate
-        return [*map(FName, self.header.masters)]
+        masters = [*map(FName, self.header.masters)]
+        # FattPatched ESL: with OblivionESL the save's own master list has no
+        # ESLs - the DLL stores them in the OBSE cosave instead
+        self.ob_esl_masters = {}
+        if xse_cosave is not None and getattr(
+                bush.game.plugin_flags, '__name__', '') == 'ObEslPluginFlag':
+            try:
+                esls = xse_cosave.get_oblivion_esls() or {}
+            except Exception:
+                deprint(f'{self.fn_key}: could not read cosave ESLs',
+                        traceback=True)
+                esls = {}
+            if esls:
+                self.ob_esl_masters = {FName(n): i for n, i in esls.items()}
+                masters = self._merge_ob_esls(masters, self.ob_esl_masters)
+        return masters
+
+    @staticmethod
+    def _merge_ob_esls(regulars, esl_dexes):
+        """Insert the ESL masters into the regular masters (kept in their
+        saved order) where they sit in the current load order; ESLs that are
+        not in the load order go last, by ESL index."""
+        lo_idx = {m: i for i, m in enumerate(load_order.cached_lo_tuple())}
+        result = [m for m in regulars if m not in esl_dexes]
+        for esl in sorted(esl_dexes, key=lambda n: (
+                lo_idx.get(n, sys.maxsize), esl_dexes[n])):
+            if (p := lo_idx.get(esl)) is None:
+                result.append(esl)
+                continue
+            result.insert(next((i for i, m in enumerate(result) if
+                lo_idx.get(m, sys.maxsize) > p), len(result)), esl)
+        return result
 
     def has_circular_masters(self, *, fake_masters: list[FName] | None = None):
         return False # Saves can't have circular masters

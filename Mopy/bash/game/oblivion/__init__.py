@@ -22,10 +22,10 @@
 # =============================================================================
 from os.path import join as _j
 
-from .. import WS_COMMON_FILES, GameInfo
+from .. import WS_COMMON_FILES, GameInfo, ObEslPluginFlag
 from ..patch_game import PatchGame
 from ..store_mixins import DiscMixin, GOGMixin, SteamMixin, WindowsStoreMixin
-from ... import bolt
+from ... import bass, bolt
 
 _GOG_IDS = [
     1458058109, # Game
@@ -1235,6 +1235,20 @@ class AOblivionGameInfo(PatchGame):
         header_type.pack_formats.update({x: u'=4sIi2I' for x in {2, 3}})
         header_type.pack_formats.update({x: u'=4sIhh2I' for x in {4, 5}})
         cls._import_records(__name__, _brec=_brec_)
+
+    # FattPatched ESL (port of the Googlepox ESL fork): light plugins are only
+    # turned on when the OblivionESL OBSE plugin is installed
+    esl_support_dll: str | None = 'OblivionESL.dll'
+    keep_merge_check = True # ESL check is added, Bashed Patch merging stays
+
+    def _init_plugin_types(self, pflags=None):
+        if not pflags and (dll := self.esl_support_dll):
+            from ... import env
+            dll_path = env.to_os_path(bass.dirs['mods'].join(
+                self.Se.plugin_dir, 'Plugins', dll))
+            if dll_path and dll_path.is_file():
+                pflags = ObEslPluginFlag
+        super()._init_plugin_types(pflags)
 
     @classmethod
     def _import_records(cls, package_name, plugin_form_vers=None, _brec=None):

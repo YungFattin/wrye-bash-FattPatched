@@ -535,6 +535,12 @@ class MreTes4(AMreHeader):
     """TES4 Record.  File header."""
     rec_sig = b'TES4'
 
+    class HeaderFlags(AMreHeader.HeaderFlags):
+        # FattPatched ESL: OblivionESL treats either bit as ESL; WB sets 0x200
+        # (same as xEdit) and clears both when unflagging
+        esl_flag: bool = flag(9)       # 0x200
+        esl_flag_alt: bool = flag(19)  # 0x80000
+
     melSet = MelSet(
         MelStruct(b'HEDR', ['f', '2I'], ('version', 1.0), 'numRecords',
             ('nextObject', AMreHeader.next_object_default), is_required=True),

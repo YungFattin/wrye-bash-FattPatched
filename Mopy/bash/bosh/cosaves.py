@@ -1610,6 +1610,33 @@ class xSECosave(ACosave):
         first_ch = self._get_xse_plugin().chunks[0] # type: _xSEChunk
         return first_ch.chunk_type == u'PLGN'
 
+    @_read_cos() # the ESLM chunk can be in any plugin chunk
+    def get_oblivion_esls(self) -> dict[str, int]:
+        """FattPatched ESL: return {ESL plugin name: ESL index} from the
+        'ESLM' chunk that the OblivionESL OBSE plugin writes (version 1:
+        UInt32 count, then count x (UInt16 index, UInt16 name length, name)).
+        Empty if there is no such chunk."""
+        esls = {}
+        for plugin_ch in self.cosave_chunks:
+            for ch in getattr(plugin_ch, 'chunks', ()):
+                if ch.chunk_type != 'ESLM' or ch.chunk_version != 1:
+                    continue
+                ins = io.BytesIO(ch.chunk_data)
+                try:
+                    for _x in range(unpack_int(ins)):
+                        esl_index = unpack_short(ins)
+                        name_len = unpack_short(ins)
+                        if not 0 < name_len <= 512: # same check as the DLL
+                            break
+                        raw_name = ins.read(name_len)
+                        if len(raw_name) != name_len:
+                            break
+                        esls[_cosave_decode(raw_name)] = esl_index
+                except Exception: # truncated chunk - keep what we have
+                    deprint(f'{self.abs_path}: bad ESLM chunk',
+                            traceback=True)
+        return esls
+
     def _dump_chunks(self, log, save_masters_):
         for plugin_chunk in self.cosave_chunks: # type: _xSEPluginChunk
             plugin_sig = self._get_plugin_signature(plugin_chunk)
