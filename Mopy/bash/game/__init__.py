@@ -210,6 +210,49 @@ class EslPluginFlag(_EslMixin, PluginFlag):
     ESL = ('esl_flag', '_is_esl', 'l', 4096,
            MergeabilityCheck.ESL_CHECK, 253)
 
+# FattPatched ESL: port of the Googlepox ESL Wrye Bash fork (316.202609290045),
+# plus fixes checked against the OblivionESL source (github googlepox):
+# own records below 0x800 are dropped by the DLL, and the DLL treats header
+# bit 0x80000 as ESL as well as xEdit's 0x200.
+class ObEslPluginFlag(_EslMixin, PluginFlag):
+    """ESL flag for Oblivion, added by the OblivionESL OBSE plugin. There is no
+    .esl extension - the engine only loads .esp/.esm - so the header flag is
+    the only thing that makes a plugin light."""
+    ESL = ('esl_flag', '_is_esl', 'l', 4096,
+           MergeabilityCheck.ESL_CHECK, 253)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # OblivionESL drops an ESL's own records numbered 0x001-0x7FF
+        self.fid_min = 0x800
+
+    def has_flagged(self, mod_info):
+        # OblivionESL reads 0x200 (xEdit) or 0x80000 from the TES4 header
+        fl = mod_info.header.flags1
+        return fl.esl_flag or fl.esl_flag_alt
+
+    def set_mod_flag(self, mod_info, set_flag, game_handle):
+        if set_flag is False: # unflagging must clear the 0x80000 bit too
+            hd = getattr(mod_info, 'header', None)
+            fl = mod_info if hd is None else hd.flags1
+            try:
+                fl.esl_flag_alt = False
+            except (AttributeError, KeyError):
+                pass
+        super().set_mod_flag(mod_info, set_flag, game_handle)
+
+    @classmethod
+    def checkboxes(cls):
+        # Unlike SSE, don't tick ESL by default for new Oblivion plugins
+        return {cls.ESL: {**super().checkboxes()[cls.ESL], 'checked': False}}
+
+ObEslPluginFlag._error_msgs = {'ESL': {(_incor, _(
+    "The following plugins have an ESL flag, but do not qualify. Either "
+    "remove the flag with 'Remove ESL Flag', or compact their FormIDs using "
+    "%(xedit_name)s.")): lambda minfo: minfo.formids_out_of_range('ESL')}}
+ObEslPluginFlag.unflaggable = {'ESL': [
+    _('This plugin contains new records with FormIDs outside 0x800-0xFFF.')]}
+
 class _SFPluginFlag(_EslMixin, PluginFlag):
     # order matters for UI keys
     ESL = ('esl_flag', '_is_esl', 'l', 4096,
@@ -408,6 +451,9 @@ class GameInfo(object):
     # What mergeability checks to perform for this game. See MergeabilityCheck
     # for more information
     mergeability_checks = {MergeabilityCheck.MERGE: isPBashMergeable}
+    # True if the plugin flags' checks are added to mergeability_checks
+    # instead of replacing them (Oblivion ESL keeps Bashed Patch merging)
+    keep_merge_check = False
     # enum type of supported plugin flags - by default empty
     plugin_flags = PluginFlag
     # enum type of supported master plugin flags
@@ -1018,14 +1064,17 @@ class GameInfo(object):
         """Initialize plugin types for this game. This runs after all game
         directories have been set (see _ASkyrimVRGameInfo override) and
         *after* all overrides."""
-        self.has_esl = '.esl' in self.espm_extensions
-        pflags = pflags or (self.has_esl and EslPluginFlag)
+        pflags = pflags or ('.esl' in self.espm_extensions and EslPluginFlag)
+        self.has_esl = bool(pflags) and 'ESL' in pflags.__members__
         def _prod(*its):
             return (s for tup_str in product(*its) if (s := ''.join(tup_str)))
         if pflags:
             self.plugin_flags = pflags
-            self.mergeability_checks = {mc: pflag.can_convert for pflag in
-                pflags if (mc := pflag.merge_check) is not None}
+            self.mergeability_checks = {
+                **(type(self).mergeability_checks if self.keep_merge_check
+                   else {}),
+                **{mc: pflag.can_convert for pflag in pflags if
+                   (mc := pflag.merge_check) is not None}}
             fmt = {'xedit_name': self.Xe.full_name,
                    'game_name': self.display_name}
             pflags.error_msgs = {pf: {(_cf[0] % {'FLAG': pf.name},

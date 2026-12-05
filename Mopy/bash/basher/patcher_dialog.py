@@ -183,7 +183,9 @@ class PatchDialog(DialogWindow):
             all_bp_masters = set()
             mlimit = bush.game.Esp.master_limit
             for t_sig, t_masters in master_dict.items():
-                if len(t_masters) > mlimit:
+                # FattPatched ESL: simple top groups can be split by record
+                if len(t_masters) > mlimit and not patchFile.can_split_top(
+                        t_sig):
                     fmt = {'max_num_masters': mlimit,
                            'curr_num_masters': len(t_masters),
                            'top_group_sig': bolt.sig_to_str(t_sig)}
