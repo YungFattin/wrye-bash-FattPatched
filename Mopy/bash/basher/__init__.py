@@ -2019,9 +2019,16 @@ class _SaveMasterList(MasterList):
                     rdex[m] = i, pf.index_str(i, num_regular)
                 num_regular = i
         except AttributeError: # no masters_regular/scale_masters attributes
-            # For regular masters, simply store the LO index
-            rdex.update({m: (i, f'{i:02X}') for i, m in
-                         enumerate(new_file_info.masterNames)})
+            # FattPatched ESL: Oblivion ESL masters (from the OBSE cosave) get
+            # FE + their ESL index, the regular ones count on without them
+            esl_dexes = getattr(new_file_info, 'ob_esl_masters', None) or {}
+            num_regular = 0
+            for m in new_file_info.masterNames:
+                if (ed := esl_dexes.get(m)) is not None:
+                    rdex[m] = 0xFE000 + ed, f'FE{ed:03X}'
+                else:
+                    rdex[m] = num_regular, f'{num_regular:02X}'
+                    num_regular += 1
 
 class SaveDetails(_ModsSavesDetails):
     """Savefile details panel."""
