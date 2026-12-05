@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from types import SimpleNamespace
 
 from .. import bolt, bush, load_order
 from ..bolt import SubProgress, dict_sort, sig_to_str
@@ -35,9 +36,14 @@ from ..plugin_types import MergeabilityCheck, ST_IMPORTED, ST_MERGED
 _cleaning_wiki_url = (u'[[!https://tes5edit.github.io/docs/7-mod-cleaning-and'
                       u'-error-checking.html|Tome of xEdit]]')
 
-def checkMods(progress, modinfos, showModList=False, showCRC=False,
-              showVersion=True, scan_plugins=True):
-    """Checks currently loaded mods for certain errors / warnings."""
+def _collect_findings(progress, modinfos, scan_plugins, scan_flags=True):
+    """Collect all Plugin Checker findings as plain data, without building any
+    text. checkMods turns this into the text report and check_plugins_data into
+    the per-plugin dict, so both always report the same things.
+
+    :param scan_plugins: if False, don't scan any records (shallow check).
+    :param scan_flags: if False, don't validate the scale flags (ESL etc.),
+        which needs the FormIDs of every flagged plugin."""
     if not bush.game.Esp.canBash:
         # If we can't load plugins, then trying to do so will obviously fail
         scan_plugins = False
@@ -50,13 +56,6 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
     all_active_plugins = set(full_acti)
     game_master_name = bush.game.master_file
     vanilla_masters = bush.game.bethDataFiles
-    log = bolt.LogFile()
-    # -------------------------------------------------------------------------
-    # The header we'll be showing at the start of the log. Separate so that we
-    # can check if the log is empty
-    log_header = u'= ' + _(u'Check Plugins') + u'\n'
-    log_header += _(u'This is a report of any problems Wrye Bash was able to '
-                    u'identify in your currently installed plugins.')
     # -------------------------------------------------------------------------
     # Check for corrupt plugins
     all_corrupted = modinfos.corrupted
@@ -65,8 +64,9 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
     # plugins that shouldn't be Overlay-flagged. Also check for conflicts
     # between ESL and Overlay flags.
     pflags = bush.game.plugin_flags
-    if flag_errors := {k: {h_msg: set() for h_msg in v} for k, v in
-                       pflags.error_msgs.items()}:
+    flag_errors = {k: {h_msg: set() for h_msg in v} for k, v in
+                   pflags.error_msgs.items()}
+    if flag_errors and scan_flags:
         for m, modinf in modinfos.items():
             for pflag in flag_errors:
                 if pflag.cached_type(modinf):
@@ -91,6 +91,9 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
     p_missing_masters = set()
     p_delinquent_masters = set()
     p_circular_masters = set()
+    # Which masters are missing / delinquent (only used for the data report)
+    missing_master_names = defaultdict(list)
+    delinquent_master_names = defaultdict(list)
     for p_fn_key, p in all_present_minfs.items():
         if p.has_circular_masters():
             # The plugin depends on itself (possibly transitively) -> report
@@ -100,11 +103,13 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                 if p_master not in all_present_plugins:
                     # The plugin is active and a master is missing -> report
                     p_missing_masters.add(p_fn_key)
+                    missing_master_names[p_fn_key].append(p_master)
                 else:
                     if p_master not in seen_plugins:
                         # The plugin is active and one of its masters hasn't
                         # been checked, so that master is delinquent -> report
                         p_delinquent_masters.add(p_fn_key)
+                        delinquent_master_names[p_fn_key].append(p_master)
                     if p_master not in all_active_plugins:
                         # Inactive master -> needed for scanning later
                         cannot_scan_overrides.add(p_fn_key)
@@ -140,6 +145,7 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                 num_dirty_vanilla += 1
         elif scan_plugins:
             scan_for_cleaning.add(x)
+    loot_dirty_messages = dict(cleaning_messages) # before deleted refs join in
     # -------------------------------------------------------------------------
     # Scan plugins to collect data for more detailed analysis.
     scanning_canceled = False
@@ -316,6 +322,8 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                 unnecessary_dels[plugin_fn] = ud_data
     # -------------------------------------------------------------------------
     # Check for deleted references
+    deleted_ref_data = {} # fn_key -> list[fid] (for the data report)
+    deleted_ref_msgs = {} # fn_key -> message
     if all_deleted_refs:
         for plugin_fn, deleted_refrs in all_deleted_refs.items():
             # Rely on LOOT for detecting deleted references in vanilla files
@@ -331,9 +339,12 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                     del_msg = _('%(num_del_refs)d deleted references') % {
                         'num_del_refs': num_deleted}
                 cleaning_messages[plugin_fn] = del_msg
+                deleted_ref_msgs[plugin_fn] = del_msg
+                deleted_ref_data[plugin_fn] = deleted_refrs
     # -------------------------------------------------------------------------
     # Check for deleted navmeshes
     deleted_navmeshes = {}
+    deleted_navm_data = {}
     if all_deleted_navms:
         for plugin_fn, deleted_navms in all_deleted_navms.items():
             # Deleted navmeshes can't and shouldn't be fixed in vanilla files,
@@ -350,9 +361,11 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                     del_msg = _('%(num_del_navms)d deleted navmeshes') % {
                         'num_del_navms': num_deleted}
                 deleted_navmeshes[plugin_fn] = del_msg
+                deleted_navm_data[plugin_fn] = deleted_navms
     # -------------------------------------------------------------------------
     # Check for deleted base records
     deleted_base_recs = {}
+    deleted_base_data = {}
     if all_deleted_others:
         for plugin_fn, deleted_others in all_deleted_others.items():
             # Deleted navmeshes can't and shouldn't be fixed in vanilla files,
@@ -369,10 +382,12 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                     del_msg = _('%(num_del_bases)d deleted base records') % {
                         'num_del_bases': num_deleted}
                 deleted_base_recs[plugin_fn] = del_msg
+                deleted_base_data[plugin_fn] = deleted_others
     # -------------------------------------------------------------------------
     # Check for old (form version < 44) WEAP records, which the game can't load
     # properly and which cannot be converted safely by the CK
     old_weaps = {}
+    old_weap_data = {}
     if old_weapon_records:
         for plugin_fn, weap_recs in old_weapon_records.items():
             if weap_recs:
@@ -383,6 +398,7 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                     weap_msg = _('%(num_old_weaps)d old weapon records') % {
                         'num_old_weaps': num_weaps}
                 old_weaps[plugin_fn] = weap_msg
+                old_weap_data[plugin_fn] = weap_recs
     # -------------------------------------------------------------------------
     # Check for NULL FormIDs, i.e. records beside the main file header that
     # have a FormID of 0x00000000
@@ -395,6 +411,7 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
     # Check for HITMEs, i.e. records with a mod index that is > the number of
     # masters that the containing plugin has
     hitmes = {}
+    hitme_data = {}
     if all_hitmes:
         for plugin_fn, found_hitmes in all_hitmes.items():
             # HITMEs can't and shouldn't be fixed in vanilla files, so don't
@@ -409,6 +426,64 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
                     hitme_msg = _('%(num_hitmes)d HITMEs') % {
                         'num_hitmes': num_hitmes}
                 hitmes[plugin_fn] = hitme_msg
+                hitme_data[plugin_fn] = found_hitmes
+    # -------------------------------------------------------------------------
+    # Everything we found, as plain data
+    return SimpleNamespace(
+        scan_plugins=scan_plugins, scanning_canceled=scanning_canceled,
+        full_acti=full_acti, plgn_header_sig=plgn_header_sig,
+        all_corrupted=all_corrupted, flag_errors=flag_errors,
+        should_deactivate=should_deactivate, should_activate=should_activate,
+        p_missing_masters=p_missing_masters,
+        missing_master_names=missing_master_names,
+        p_delinquent_masters=p_delinquent_masters,
+        delinquent_master_names=delinquent_master_names,
+        p_circular_masters=p_circular_masters,
+        invalid_tes4_versions=invalid_tes4_versions, old_fvers=old_fvers,
+        cleaning_messages=cleaning_messages,
+        loot_dirty_messages=loot_dirty_messages,
+        num_dirty_vanilla=num_dirty_vanilla,
+        deleted_ref_msgs=deleted_ref_msgs, deleted_ref_data=deleted_ref_data,
+        deleted_navmeshes=deleted_navmeshes, deleted_navm_data=deleted_navm_data,
+        deleted_base_recs=deleted_base_recs, deleted_base_data=deleted_base_data,
+        unnecessary_dels=unnecessary_dels, old_weaps=old_weaps,
+        old_weap_data=old_weap_data, null_fids=null_fids, hitmes=hitmes,
+        hitme_data=hitme_data, duplicate_formids=duplicate_formids,
+        record_type_collisions=record_type_collisions,
+        probable_injected_collisions=probable_injected_collisions)
+
+def checkMods(progress, modinfos, showModList=False, showCRC=False,
+              showVersion=True, scan_plugins=True):
+    """Checks currently loaded mods for certain errors / warnings."""
+    # The findings come from _collect_findings, which check_plugins_data uses
+    # as well - this function only turns them into the text report
+    f = _collect_findings(progress, modinfos, scan_plugins)
+    scan_plugins = f.scan_plugins # False if the game can't load plugins
+    full_acti, plgn_header_sig = f.full_acti, f.plgn_header_sig
+    scanning_canceled, all_corrupted = f.scanning_canceled, f.all_corrupted
+    flag_errors = f.flag_errors
+    should_deactivate, should_activate = f.should_deactivate, f.should_activate
+    p_missing_masters = f.p_missing_masters
+    p_delinquent_masters = f.p_delinquent_masters
+    p_circular_masters = f.p_circular_masters
+    invalid_tes4_versions, old_fvers = f.invalid_tes4_versions, f.old_fvers
+    cleaning_messages, num_dirty_vanilla = (f.cleaning_messages,
+                                            f.num_dirty_vanilla)
+    deleted_navmeshes, deleted_base_recs = (f.deleted_navmeshes,
+                                            f.deleted_base_recs)
+    unnecessary_dels, old_weaps = f.unnecessary_dels, f.old_weaps
+    null_fids, hitmes = f.null_fids, f.hitmes
+    duplicate_formids = f.duplicate_formids
+    record_type_collisions = f.record_type_collisions
+    probable_injected_collisions = f.probable_injected_collisions
+    pflags = bush.game.plugin_flags
+    log = bolt.LogFile()
+    # -------------------------------------------------------------------------
+    # The header we'll be showing at the start of the log. Separate so that we
+    # can check if the log is empty
+    log_header = u'= ' + _(u'Check Plugins') + u'\n'
+    log_header += _(u'This is a report of any problems Wrye Bash was able to '
+                    u'identify in your currently installed plugins.')
     # -------------------------------------------------------------------------
     # Some helpers for building the log
     p_header_str = sig_to_str(plgn_header_sig)
@@ -730,3 +805,171 @@ def checkMods(progress, modinfos, showModList=False, showCRC=False,
         log(u'\n' + modinfos.getModList(showCRC, showVersion, wtxt=True,
                                         log_problems=False).strip())
     return log_header + u'\n\n' + log.out.getvalue()
+
+# Per-plugin results ----------------------------------------------------------
+_MAX_DETAILS = 200 # per finding, the rest is only counted (details_truncated)
+
+def check_plugins_data(progress, modinfos, scan_plugins=True):
+    """The Plugin Checker's findings as plain data (strings, numbers, lists and
+    dicts only) instead of the text report - built from the same collected
+    findings as checkMods, so the two always agree.
+
+    :param scan_plugins: False = shallow check (plugin headers, masters, LOOT
+        data, tags, cached mergeability - no record or FormID scanning at all),
+        True = deep check (also deleted records, null FormIDs, HITMEs,
+        duplicates, collisions and the ESL/MID flag validation).
+    :return: {'plugins': {plugin_fn: [finding, ...]}, 'scanned': bool,
+        'canceled': bool, 'ignored_dirty_vanilla': int}. A finding is
+        {'check': key, 'severity': 'error'|'warn'|'info', 'text': sentence,
+        'details': [str, ...] (optional), 'count': int (optional),
+        'details_truncated': True (optional)}. There is at most one finding
+        per check per plugin; a finding about several plugins (collisions,
+        duplicates) is listed under each plugin involved."""
+    f = _collect_findings(progress, modinfos, scan_plugins,
+                          scan_flags=scan_plugins)
+    pflags = bush.game.plugin_flags
+    plugins = {}
+    def add(plugin, check, severity, text, details=None, count=None):
+        ent = {'check': check, 'severity': severity, 'text': text}
+        if details:
+            details = [str(d) for d in details]
+            ent['details'] = details[:_MAX_DETAILS]
+            if len(details) > _MAX_DETAILS:
+                ent['details_truncated'] = True
+        if count is not None:
+            ent['count'] = count
+        plugins.setdefault(f'{plugin}', []).append(ent)
+    def per_plugin(data_dict, check, severity, text_for):
+        for p, data in data_dict.items():
+            add(p, check, severity, text_for(p, data), details=data if
+                isinstance(data, (list, tuple)) else None,
+                count=len(data) if isinstance(data, (list, tuple)) else None)
+    # Header / masters / tags - cheap checks -----------------------------------
+    for p, p_msg in f.all_corrupted.items():
+        add(p, 'corrupted', 'error', 'The plugin header could not be read - '
+            'it is most likely corrupt or malformed.', [p_msg])
+    for p, names in f.missing_master_names.items():
+        add(p, 'missing_master', 'error', 'Active plugin with missing '
+            'masters - the game will crash at the main menu.', names)
+    for p, names in f.delinquent_master_names.items():
+        add(p, 'delinquent_master', 'warn', 'Masters that load after this '
+            'plugin - the load order must be corrected.', names)
+    for p in f.p_circular_masters:
+        add(p, 'circular_master', 'error', 'The plugin depends on itself '
+            '(circular masters) - the game will most likely crash.')
+    for p, p_ver in f.invalid_tes4_versions.items():
+        add(p, 'invalid_tes4_version', 'warn', f'The plugin header version '
+            f'{p_ver} is not one the game\'s tools create - probably made '
+            f'for a different game.', [p_ver])
+    for p in f.old_fvers:
+        add(p, 'old_form_version', 'warn', 'The header form version is older '
+            'than what the Creation Kit creates - probably not converted '
+            'properly for this game.')
+    for p, p_msg in f.loot_dirty_messages.items():
+        add(p, 'dirty', 'warn', f'LOOT reports this plugin needs cleaning: '
+            f'{p_msg}', [p_msg])
+    for p in f.should_deactivate:
+        add(p, 'deactivate_tag_but_active', 'warn', "Tagged 'Deactivate' but "
+            'active - deactivate it and import it into the Bashed Patch.')
+    for p in f.should_activate:
+        add(p, 'must_be_active_tag_but_inactive', 'warn', "Tagged "
+            "'MustBeActiveIfImported' and imported, but inactive - activate "
+            'it.')
+    # Flags and mergeability (cached on the plugins, no scanning here) ----------
+    for pflag in pflags:
+        if pflag.merge_check is not None:
+            minfs, _h, _m = pflag.merge_check.cached_types(modinfos)
+            for minf in minfs:
+                add(minf.fn_key, f'{pflag.name.lower()}_capable', 'info',
+                    f'Could be {pflag.name}-flagged.')
+        checks = pflags.error_msgs.get(pflag, {})
+        for msg_key, pl_set in f.flag_errors.get(pflag, {}).items():
+            # build 06: told apart by the check itself, not by its position
+            is_conflict = checks.get(msg_key) == pflag._check_flag_conflicts
+            for p in pl_set:
+                if is_conflict:
+                    add(p, f'{pflag.name.lower()}_flag_conflict', 'warn',
+                        f'The {pflag.name} flag is set together with a flag '
+                        f'it can not be combined with.')
+                else:
+                    add(p, f'{pflag.name.lower()}_flag_problem', 'warn',
+                        f'Has the {pflag.name} flag but does not qualify - '
+                        f'remove the flag or fix the plugin.')
+    if (merge := MergeabilityCheck.MERGE) in bush.game.mergeability_checks:
+        minfs, _h, _m = merge.cached_types(modinfos)
+        for inf in minfs:
+            if not (inf.act_st == ST_MERGED or 'NoMerge' in
+                    inf.getBashTags()):
+                add(inf.fn_key, 'mergeable', 'info', 'Could be merged into a '
+                    'Bashed Patch, but is not merged.')
+    # Record scan results -------------------------------------------------------
+    # (FormIDs in the lists below are relative to the plugin itself)
+    per_plugin(f.deleted_ref_data, 'deleted_reference', 'warn',
+               lambda p, d: f.deleted_ref_msgs[p] + ' - clean it in xEdit.')
+    per_plugin(f.deleted_navm_data, 'deleted_navmesh', 'error',
+               lambda p, d: f.deleted_navmeshes[p] + ' - will crash the game '
+               'if anything near them is referenced.')
+    per_plugin(f.deleted_base_data, 'deleted_base_record', 'warn',
+               lambda p, d: f.deleted_base_recs[p] + ' - undefined behavior '
+               'if another plugin references them.')
+    for p, ud_data in f.unnecessary_dels.items():
+        add(p, 'unnecessary_deleted', 'warn', f'{len(ud_data)} new record(s) '
+            f'with the Deleted flag set - probably a mistake by the author.',
+            [f'[{sig_to_str(sig)}:{fid}]' for fid, sig in ud_data],
+            len(ud_data))
+    per_plugin(f.old_weap_data, 'old_weapon_records', 'error',
+               lambda p, d: f.old_weaps[p] + " - the game can't load them.")
+    for p, null_data in f.null_fids.items():
+        add(p, 'null_formid', 'error', f'{len(null_data)} record(s) with the '
+            f'NULL FormID 00000000 - undefined behavior.',
+            [(f'{eid} ' if eid else '') + f'[{sig_to_str(sig)}:00000000]'
+             for sig, eid in null_data], len(null_data))
+    per_plugin(f.hitme_data, 'hitme', 'error',
+               lambda p, d: f.hitmes[p] + ' - records pointing at a master '
+               'the plugin does not have; usually beyond saving.')
+    fmt_fid = pflags.format_fid
+    for orig_fid, counter in f.duplicate_formids.items():
+        for orig_plugin, dupe_count in counter.items():
+            ent = next((e for e in plugins.get(f'{orig_plugin}', ()) if
+                        e['check'] == 'duplicate_formid'), None)
+            line = f'{fmt_fid(orig_fid, orig_plugin, modinfos)}: occurs ' \
+                   f'{dupe_count} times'
+            if ent is None:
+                add(orig_plugin, 'duplicate_formid', 'warn', 'FormIDs that '
+                    'occur more than once in this plugin.', [line], 1)
+            else:
+                ent['count'] += 1
+                if len(ent['details']) < _MAX_DETAILS:
+                    ent['details'].append(line)
+                else:
+                    ent['details_truncated'] = True
+    def collisions(coll_dict, check, severity, text, probable):
+        for coll_fid, coll in coll_dict.items():
+            is_inj, orig_plugin, versions = coll if not probable else (
+                True, coll[0], coll[1])
+            proper = fmt_fid(coll_fid, orig_plugin, modinfos)
+            head = (f'{proper} injected into {orig_plugin}' if is_inj else
+                    f'{proper} from {orig_plugin}')
+            line = head + ': ' + '; '.join(
+                (f'{eid} ' if eid else '') + f'[{sig_to_str(sig)}:{proper}] '
+                f'from {v_plugin}' for eid, sig, v_plugin in versions)
+            for involved in dict.fromkeys(v[2] for v in versions):
+                ent = next((e for e in plugins.get(f'{involved}', ()) if
+                            e['check'] == check), None)
+                if ent is None:
+                    add(involved, check, severity, text, [line], 1)
+                else:
+                    ent['count'] += 1
+                    if len(ent['details']) < _MAX_DETAILS:
+                        ent['details'].append(line)
+                    else:
+                        ent['details_truncated'] = True
+    collisions(f.record_type_collisions, 'record_type_collision', 'error',
+               'Records that override each other but have different record '
+               'types - almost certainly a crash.', False)
+    collisions(f.probable_injected_collisions, 'probable_injected_collision',
+               'warn', 'Injected records that collide (same FormID, '
+               'different Editor IDs).', True)
+    return {'plugins': plugins, 'scanned': f.scan_plugins,
+            'canceled': f.scanning_canceled,
+            'ignored_dirty_vanilla': f.num_dirty_vanilla}
