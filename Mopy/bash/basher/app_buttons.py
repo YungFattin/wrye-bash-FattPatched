@@ -548,6 +548,9 @@ class GameButton(_ExeButton):
                       f'{version_info.entry_point}')
             subprocess.Popen([u'start', gm_cmd], shell=True)
         else:
+            # FattPatched: DXVK back on if a CS session left it off
+            from .. import dxvk_switch
+            dxvk_switch.before_game(bass.dirs['app'].s)
             super().sb_click(custom_args=custom_args)
         if bass.settings.get(u'bash.autoQuit.on', False):
             Link.Frame.exit_wb()
@@ -594,6 +597,24 @@ class TESCSButton(_ExeButton):
                     cse_version = _read_file_version(cse_path)
                 final_tip += f' + CSE{cse_version}'
         return final_tip
+
+    def sb_click(self, *, custom_args: tuple[str, ...] = ()):
+        # FattPatched: the CS does not start with DXVK - switch it off for the
+        # CS and back on once every CS has closed (dxvk_switch, OMM's rules)
+        from .. import dxvk_switch
+        game_dir = bass.dirs['app'].s
+        self._dxvk_popen = None
+        switched = dxvk_switch.turn_off(game_dir)
+        super().sb_click(custom_args=custom_args)
+        if switched or dxvk_switch.is_off(game_dir):
+            # popen None (elevated launch / launch failed): the watcher waits
+            # for any CS, then puts DXVK back
+            dxvk_switch.watch(game_dir, self._dxvk_popen)
+
+    def _run_exe(self, exe_path, exe_args):
+        popen = super()._run_exe(exe_path, exe_args)
+        self._dxvk_popen = popen
+        return popen
 
     @property
     def _launch_path(self):
