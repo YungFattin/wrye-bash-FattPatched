@@ -3558,6 +3558,11 @@ def initBosh(game_info):
     global oblivionIni, gameInis, lootDb
     loot_gname = game_info.loot_dir
     loot_folder = dirs['local_appdata'].join('LOOT')
+    # FattPatched FATTB15: an OMM profile has its own LOOT folder (the one
+    # LOOT itself uses when OMM starts it on the profile)
+    if (omm_p := os.environ.get('OMM_PROFILE', '').strip()) and \
+            os.path.isdir(os.path.join(omm_p, 'LOOT')):
+        loot_folder = GPath(omm_p).join('LOOT')
     # Since LOOT v0.18, games are stored in LOOT\games\<game>, try that first
     loot_path = loot_folder.join('games', loot_gname)
     if not loot_path.is_dir():

@@ -597,6 +597,169 @@ def _link_into_place(entry, dst, tmp):
     fsops.replace_entry(tmp, dst)
 
 # ---------------------------------------------------------------- writing ---
+# ---- profiles (FATTB14) ---------------------------------------------------
+# An OMM profile is a light install inside an image: its own Data folder
+# (plugins, inis, BSAs and other small files as real files) plus a LIST of
+# the bulk files (LIST_EXT: textures, meshes, sounds...), each pointing at
+# its file in the Core store.  Nothing is copied or linked for a listed file:
+# OMM shows them to the game through a virtual file system when the profile
+# is played.  Wrye Bash runs a profile when OMM starts it with the
+# OMM_PROFILE environment variable (initialization.py moves Data, the load
+# order, the ini, the saves and Wrye Bash's own state into the profile).
+PROFILE_LIST = 'omm-profile-list.json'
+LIST_EXT = SHARE_EXT - {'.bsa'}
+_STORE_NAME = re.compile(r'^([0-9a-f]{8})_(\d+)(?:_\d+)?$')
+_profile: dict | None = None
+
+def profile_open(profile_dir, data_dir):
+    """Wrye Bash runs this profile: load its list."""
+    global _profile
+    data = os.path.normcase(os.path.abspath(os.fspath(data_dir)))
+    entries = {}
+    lp = os.path.join(os.fspath(profile_dir), PROFILE_LIST)
+    try:
+        with open(lp, encoding='utf-8') as f:
+            for rel, store, mtime in json.load(f).get('files', []):
+                entries[os.path.normcase(rel)] = [rel, store, float(mtime)]
+    except FileNotFoundError:
+        pass
+    _profile = {'dir': os.fspath(profile_dir), 'data': data,
+                'entries': entries, 'dirty': False}
+    _log(f'profile {profile_dir}: {len(entries)} listed files')
+
+def profile_active() -> bool:
+    return _profile is not None
+
+def _profile_rel(path):
+    """path relative to the profile's Data folder, or None."""
+    if _profile is None:
+        return None
+    full = os.path.abspath(os.fspath(path))
+    base = _profile['data'] + os.sep
+    if os.path.normcase(full).startswith(base):
+        return full[len(base):]
+    return None
+
+def _store_size_crc(store_path):
+    m = _STORE_NAME.match(os.path.basename(store_path))
+    if not m:
+        return None
+    return int(m.group(2)), int(m.group(1), 16)
+
+def profile_entry(rel):
+    """(size, crc, mtime) of a listed Data file (rel to Data), or None."""
+    if _profile is None:
+        return None
+    e = _profile['entries'].get(os.path.normcase(os.fspath(rel)))
+    if e is None:
+        return None
+    sc = _store_size_crc(e[1])
+    return None if sc is None else (sc[0], sc[1], e[2])
+
+def listed_mtime(path):
+    """The date Wrye Bash records for a listed file (full path), or None."""
+    rel = _profile_rel(path)
+    e = rel is not None and _profile['entries'].get(os.path.normcase(rel))
+    return e[2] if e else None
+
+def profile_scan(new_size_crc_date):
+    """Add every listed file to Wrye Bash's picture of Data (a real file of
+    the same name wins - there should be none)."""
+    if _profile is None:
+        return
+    for rel, store, mtime in _profile['entries'].values():
+        if rel not in new_size_crc_date:
+            sc = _store_size_crc(store)
+            if sc:
+                new_size_crc_date[rel] = (sc[0], sc[1], mtime)
+
+def profile_remove(rel) -> bool:
+    """Uninstall: take a listed file off the list.  True if it was listed."""
+    if _profile is None:
+        return False
+    with _lock:
+        if _profile['entries'].pop(os.path.normcase(os.fspath(rel)), None):
+            _profile['dirty'] = True
+            return True
+    return False
+
+def _profile_set(rel, store_path):
+    try:
+        mtime = os.stat(store_path).st_mtime
+    except OSError:
+        mtime = 0.0
+    with _lock:
+        _profile['entries'][os.path.normcase(rel)] = [rel, store_path, mtime]
+        _profile['dirty'] = True
+
+def profile_save():
+    """Write the list (temp name + swap) if it changed."""
+    if _profile is None or not _profile['dirty']:
+        return
+    with _lock:
+        files = sorted(_profile['entries'].values(), key=lambda e: e[0].lower())
+        lp = os.path.join(_profile['dir'], PROFILE_LIST)
+        tmp = f'{lp}.{os.getpid()}{TMP}'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'version': 1, 'files': files}, f, indent=0)
+        os.replace(tmp, lp)
+        _profile['dirty'] = False
+
+def profile_materialize(rel_prefix):
+    """FATTB15: turn the listed files under Data\\<rel_prefix> into real
+    files of the profile's Data (hard links to their store files, or copies
+    on another drive) and take them off the list - for tools that rename or
+    edit loose files themselves (OMM's ESL voice fix).  Returns how many."""
+    if _profile is None:
+        return 0
+    pre = os.path.normcase(os.fspath(rel_prefix)).rstrip(os.sep) + os.sep
+    done = 0
+    with _lock:
+        for key, (rel, store, mtime) in list(_profile['entries'].items()):
+            if not key.startswith(pre):
+                continue
+            dst = os.path.join(_profile['data'], rel)
+            if not os.path.lexists(dst):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                try:
+                    os.link(store, dst)
+                except OSError:
+                    shutil.copy2(store, dst)
+                    _writable(dst)
+                    try:
+                        os.utime(dst, (mtime, mtime))
+                    except OSError:
+                        pass
+            del _profile['entries'][key]
+            _profile['dirty'] = True
+            done += 1
+    profile_save()
+    return done
+
+def _list_into_profile(src, dst, rel, size, crc, move):
+    """place() for a LIST_EXT file of a profile: the bytes go to the Core
+    store (if not there already), dst is only listed.  Returns the store
+    path, or None when this drive has no Core (then dst is installed as a
+    real file)."""
+    sdir = store_dir(dst)
+    if not sdir:
+        return None
+    from_store = _is_store_file(src, sdir)
+    entry = src if from_store else store_find(sdir, src, size, crc)
+    if entry is None:
+        entry = store_add(sdir, src, size, crc, move=move)
+    elif not from_store:
+        _protect(entry)
+    if os.path.lexists(dst): # a real file of this name (the profile's own
+        fsops.remove_entry(dst) # name; a vanilla file it had): the list wins
+    _profile_set(rel, entry)
+    if move and os.path.exists(src) and not fsops.same_file(src, entry):
+        try:
+            fsops.remove_entry(src)
+        except OSError:
+            pass
+    return entry
+
 def place(src, dst, *, move=False, size=None, crc=None, shareable=False,
           base_dir=None, seen=None, mtime_ns=None):
     """Put src's bytes at dst without ever writing into an existing dst.
@@ -604,12 +767,23 @@ def place(src, dst, *, move=False, size=None, crc=None, shareable=False,
     link to the (read-only) Core store (added there if new).  Returns
     'linked' or 'placed'.  With move=True src is consumed (unless it was
     linked from the store, in which case it is left for the caller's temp
-    clean-up).  seen: see check_dest."""
+    clean-up).  seen: see check_dest.  FATTB14: in a profile a LIST_EXT
+    file is only listed ('listed'), its bytes kept in the Core store."""
     src, dst = os.fspath(src), os.fspath(dst)
     if base_dir is not None:
         check_dest(base_dir, dst, src, seen)
     _make_folder(os.path.dirname(dst), base_dir, seen)
     tmp = _tmp(dst)
+    if (_profile is not None and size is not None and crc is not None
+            and size > 0 and os.path.splitext(dst)[1].lower() in LIST_EXT
+            and (rel := _profile_rel(dst)) is not None):
+        try:
+            if _list_into_profile(src, dst, rel, size, crc, move):
+                return 'listed'
+        except OSError as e:
+            _log(f'could not list {dst} ({e}); installed a real file')
+            if not os.path.exists(src):
+                raise
     if (shareable and size is not None and crc is not None and size > 0
             and os.path.splitext(dst)[1].lower() in SHARE_EXT):
         sdir = store_dir(dst)
@@ -695,7 +869,8 @@ def deploy(sources_dests, *, move, base_dir, size_crc=None, shareable=False,
     installed from the store keep their own archive's date)."""
     size_crc = size_crc or {}
     times = times or {}
-    res = {'linked': 0, 'placed': 0, 'refused': [], 'failed': []}
+    res = {'linked': 0, 'placed': 0, 'listed': 0, 'refused': [],
+           'failed': []}
     later = {}
     seen = set() # folders already checked by check_dest
     for src, dests in sources_dests.items():
@@ -726,6 +901,7 @@ def deploy(sources_dests, *, move, base_dir, size_crc=None, shareable=False,
                 progress()
     if later:
         fallback({s: (d[0] if len(d) == 1 else d) for s, d in later.items()})
+    profile_save()
     return res
 
 @contextmanager

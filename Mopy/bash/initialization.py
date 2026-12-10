@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import errno
 import io
+import os
 from configparser import ConfigParser, MissingSectionHeaderError
 
 # Local - make sure that all imports here are carefully done in bash.py first
@@ -224,6 +225,17 @@ def init_dirs(game_info, opts, init_warnings):
             if s_local_mp:
                 dirs['mods'] = dirs['app'].join(s_local_mp)
     deprint(f'{game_info.mods_dir_name} folder set to {dirs["mods"]}')
+    # FattPatched FATTB14 (OMM profiles): OMM starts Wrye Bash on one of an
+    # image's profiles with OMM_PROFILE=<profile folder>.  The profile has
+    # its own Data folder, load order, ini and saves (Wrye Bash's own state
+    # is moved below); the game folder itself stays the image's.
+    if omm_profile := _omm_profile_dir():
+        dirs['mods'] = omm_profile.join('Data')
+        lo_dir = omm_profile
+        game_ini_path = omm_profile.join(game_ini_name)
+        if not omm_profile.join('omm-shared-saves').is_file():
+            dirs['saveBase'] = omm_profile
+        deprint(f'OMM profile: {omm_profile}')
     dirs['lo'] = lo_dir
     deprint(f'Load order folder set to {dirs["lo"]}')
     # Check and warn if the Data folder is case-sensitive - this creates
@@ -284,6 +296,12 @@ def init_dirs(game_info, opts, init_warnings):
     dirs['bainData'], bainDataSrc = _get_ini_path('InstallersData',
                                                   'installers', 'Bash')
     deprint(f'Installers bash data location set to {dirs[u"bainData"]}')
+    if omm_profile:  # FattPatched FATTB14: the profile's own Wrye Bash state
+        dirs['bainData'], bainDataSrc = omm_profile.join('Bash'), 'OMM profile'
+        dirs['modsBash'], modsBashSrc = omm_profile.join('Bash Mod Data'), \
+            'OMM profile'
+        from . import omm_core
+        omm_core.profile_open(omm_profile.s, dirs['mods'].s)
     dirs[u'bsaCache'] = dirs[u'bainData'].join(u'BSA Cache')
     dirs[u'converters'] = dirs[u'installers'].join(u'Bain Converters')
     dirs[u'dupeBCFs'] = dirs[u'converters'].join(u'--Duplicates')
@@ -307,6 +325,13 @@ def init_dirs(game_info, opts, init_warnings):
         raise BoltError(msg)
     bass.bash_dirs_initialized = True
     return game_ini_path
+
+def _omm_profile_dir():
+    """FattPatched FATTB14: the OMM profile folder Wrye Bash runs, or None."""
+    p = os.environ.get('OMM_PROFILE', '').strip()
+    if p and os.path.isdir(os.path.join(p, 'Data')):
+        return GPath(p)
+    return None
 
 def _dirs_err_msg(e, dir_keys, bainDataSrc, modsBashSrc, oblivionMods,
                   oblivionModsSrc):
