@@ -1304,7 +1304,8 @@ class _InstallerPackage(Installer, AFileInfo):
                             data_sizeCrcDate_update.values()}
                 res = omm_core.deploy(sources_dests, move=bool(unpackDir),
                     base_dir=bass.dirs['mods'].s, size_crc=size_crc,
-                    shareable=self.core_shareable(),
+                    shareable=self.core_shareable() or
+                              omm_core.profile_active(), # FATTB14
                     fallback=lambda sd: fs_operation(sd,
                                                      progress.getParent()),
                     times=getattr(self, '_omm_times', None))
@@ -1329,7 +1330,10 @@ class _InstallerPackage(Installer, AFileInfo):
         idata_data_scd = self.instData.data_sizeCrcDate
         from ..bosh import modInfos
         for dest, (s, c, dest_path) in data_sizeCrcDate_update.items():
-            d = dest_path.mtime # update mtime after copy/move ##:(241) needed or use cached value?
+            # FATTB14: a file only listed in an OMM profile has its store date
+            d = omm_core.listed_mtime(dest_path.s)
+            if d is None:
+                d = dest_path.mtime # update mtime after copy/move ##:(241) needed or use cached value?
             if st_fn := dest_to_store.get(dest):
                 rin: dict = {'extra_attrs': {st_fn[1]: (
                     at := {'installer': str(self.fn_key)})}}
@@ -1982,6 +1986,7 @@ def _bain_op_inner(func):
                 ex = sys.exc_info()
                 raise
             finally:
+                omm_core.profile_save() # FATTB14: the profile's list
                 # _externally_deleted for tracked is updated in store.refresh
                 self.notify_external(removed_untracked if not ex else {
                     v for v in removed_untracked if not v.exists()})
@@ -2606,6 +2611,7 @@ class InstallersData(DataStore):
             new_sizeCrcDate = plugins_scd # already calculated in fullRefresh +ghosts
         else:
             new_sizeCrcDate.update(plugins_scd)
+        omm_core.profile_scan(new_sizeCrcDate) # FATTB14: listed files
         change = bool(siz_apath_mtime) or (
                     len(new_sizeCrcDate) != len(self.data_sizeCrcDate))
         #--Update crcs?
@@ -2698,6 +2704,9 @@ class InstallersData(DataStore):
                 try:
                     lstat = os.lstat(asFile)
                 except FileNotFoundError:
+                    # FATTB14: a file only listed in an OMM profile
+                    if (listed := omm_core.profile_entry(rpFile)) is not None:
+                        new_sizeCrcDate[rpFile] = listed
                     continue  # file does not exist
                 oSize, oCrc, oDate = oldGet(rpFile) or (0, 0, 0.0)
                 lstat_size, date = lstat.st_size, lstat.st_mtime
@@ -3012,6 +3021,8 @@ class InstallersData(DataStore):
                     path = mods_dir_join(ci_rel_path)
                     if path.exists():
                         removed_untracked.add(path)
+                    else: # FATTB14: only listed in an OMM profile
+                        omm_core.profile_remove(ci_rel_path)
         #--Restore files
         if anneal:
             restores = dict_sort(restores, by_value=True)
