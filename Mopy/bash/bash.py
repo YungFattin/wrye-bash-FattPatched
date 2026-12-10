@@ -346,11 +346,18 @@ def _take_instance_lock(what, path):
         return True
 
 def _lock_game_or_quit(bush_game):
-    """Exit with a message if a Wrye Bash is already open for this game."""
-    if not _take_instance_lock('Game', bush_game.gamePath.s):
+    """Exit with a message if a Wrye Bash is already open for this game.
+    FATTB15: an OMM profile (OMM_PROFILE, see initialization.py) is an
+    install of its own - one Wrye Bash per profile, beside the one on the
+    game folder itself."""
+    where = bush_game.gamePath.s
+    if (prof := os.environ.get('OMM_PROFILE')) and os.path.isdir(
+            os.path.join(prof, 'Data')):
+        where = os.path.abspath(prof)
+    if not _take_instance_lock('Game', where):
         bolt.deprint('Wrye Bash is already open for this game. Exiting.')
         _show_boot_popup(_('Wrye Bash is already open for this game:') +
-                         f'\n\n{bush_game.gamePath}')
+                         f'\n\n{where}')
 
 def _release_instance_lock():
     """Let another instance start - when we exit or before we restart."""
@@ -864,7 +871,7 @@ def _select_game_popup(game_infos, last_used_game: str | None):
             quit_img = GuiImage.from_path(ij('quit.svg'), iconSize=32)
             quit_button = _ImgCancelButton(self, quit_img, btn_label=_('Quit'),
                                            on_click=self._handle_quit)
-            launch_img = GuiImage.from_path(ij('bash.svg'), iconSize=32)
+            launch_img = GuiImage.from_path(ij('bash_logo.png'), iconSize=32)
             self._launch_button = ImageButton(self, launch_img,
                 btn_label=_('Launch'), on_click=self._handle_launch)
             # Start out with an empty search and the last-used game selected,

@@ -878,7 +878,10 @@ class Installer(ListInfo):
                     # - there is none if Data is on another drive
                     dest = os.path.normpath(os.path.join(game_dir,
                                                          file_relative))
-                    in_game_dir = same_drive and dest.startswith(game_dir)
+                    # FATTB25: the game folder belongs to the image, an OMM
+                    # profile only has a Data folder of its own
+                    in_game_dir = same_drive and dest.startswith(
+                        game_dir) and not omm_core.profile_active()
                     file_relative = os.path.relpath(dest, mods_dir) if \
                         in_game_dir else os.curdir
                     if file_relative == os.curdir: # or named as Data itself
@@ -1050,6 +1053,13 @@ class Installer(ListInfo):
             data_dirs = {*data_dirs, *bush.game.Bain.game_dir_dirs,
                          bush.game.mods_dir_path[0].lower()}
             top_exts = (*top_exts, *self._executables_ext)
+            # FATTB25: OMM picked the folder to install, as in ENB's archives,
+            # that hold several versions. The rest of the package is left out
+            if (picked := self.extras_dict.get('game_dir_root')) is not None:
+                self.extras_dict['root_path'] = picked
+                self.fileRootIdex = len(picked)
+                self.bain_type, self.sub_active = 1, FNDict()
+                return
         #--The root path is the folders that all files are in, up to the first
         # one we know: a Data sub-folder, fomod (this is a scattered package)
         # or the Data folder itself, except if it is the outermost one
@@ -1352,7 +1362,8 @@ class _InstallerPackage(Installer, AFileInfo):
                               if k.startswith(_out_of_data)}
                 res = {'refused': [], 'failed': []}
                 for base, in_game, share in (
-                        (bass.dirs['mods'], False, self.core_shareable()),
+                        (bass.dirs['mods'], False, self.core_shareable() or
+                            omm_core.profile_active()), # FATTB14
                         (bass.dirs['app'], True, False)):
                     part = {src: ds for src, dests in sources_dests.items() if
                             (ds := {d for d in dests if
@@ -1392,7 +1403,10 @@ class _InstallerPackage(Installer, AFileInfo):
         idata_data_scd = idata.data_sizeCrcDate
         from ..bosh import modInfos
         for dest, (s, c, dest_path) in data_sizeCrcDate_update.items():
-            d = dest_path.mtime # update mtime after copy/move ##:(241) needed or use cached value?
+            # FATTB14: a file only listed in an OMM profile has its store date
+            d = omm_core.listed_mtime(dest_path.s)
+            if d is None:
+                d = dest_path.mtime # update mtime after copy/move ##:(241) needed or use cached value?
             if st_fn := dest_to_store.get(dest):
                 rin: dict = {'extra_attrs': {st_fn[1]: (
                     at := {'installer': str(self.fn_key)})}}
@@ -2043,6 +2057,7 @@ def _bain_op_inner(func):
                 ex = sys.exc_info()
                 raise
             finally:
+                omm_core.profile_save() # FATTB14: the profile's list
                 # _externally_deleted for tracked is updated in store.refresh
                 self.notify_external(removed_untracked if not ex else {
                     v for v in removed_untracked if not v.exists()})
@@ -2335,7 +2350,8 @@ class InstallersData(DataStore):
                     changed.add(fn)
                 continue
             recalc = False
-            layout = cur.extras_dict.get('game_dir_layout')
+            layout = [cur.extras_dict.get(k) for k in (
+                'game_dir_layout', 'game_dir_root')]
             for attr in self._SHARED_ATTRS:
                 try:
                     new = getattr(dinst, attr)
@@ -2345,8 +2361,8 @@ class InstallersData(DataStore):
                     setattr(cur, attr, new)
                     changed.add(fn)
                     recalc |= attr in self._RECALC_ATTRS
-            if not cur.is_marker and layout != cur.extras_dict.get(
-                    'game_dir_layout'): # its structure depends on that
+            if not cur.is_marker and layout != [cur.extras_dict.get(k) for k
+                    in ('game_dir_layout', 'game_dir_root')]: # its structure
                 cur._detect_structure()
             if recalc and not cur.is_marker:
                 cur.refreshDataSizeCrc() # what it installs depends on these
@@ -2670,6 +2686,7 @@ class InstallersData(DataStore):
             new_sizeCrcDate = plugins_scd # already calculated in fullRefresh +ghosts
         else:
             new_sizeCrcDate.update(plugins_scd)
+        omm_core.profile_scan(new_sizeCrcDate) # FATTB14: listed files
         # We won't find the files we know outside the Data folder
         out_of_data = {k: v for k, v in self.data_sizeCrcDate.items() if
                        k.startswith(_out_of_data)}
@@ -2772,6 +2789,9 @@ class InstallersData(DataStore):
                 try:
                     lstat = os.lstat(asFile)
                 except FileNotFoundError:
+                    # FATTB14: a file only listed in an OMM profile
+                    if (listed := omm_core.profile_entry(rpFile)) is not None:
+                        new_sizeCrcDate[rpFile] = listed
                     continue  # file does not exist
                 oSize, oCrc, oDate = oldGet(rpFile) or (0, 0, 0.0)
                 lstat_size, date = lstat.st_size, lstat.st_mtime
@@ -2887,6 +2907,8 @@ class InstallersData(DataStore):
         except OSError:
             return
         for dirent in dirents:
+            omm_core.remove_stale_tmp(dirent.path) # FATTB25: does nothing to
+                                                   # any other file
             if dirent.name.endswith(_in_use_ext) and dirent.is_file():
                 try:
                     GPath_no_norm(dirent.path).remove()
@@ -3233,6 +3255,8 @@ class InstallersData(DataStore):
                         kept[ci_rel_path] = bak, path
                     elif path.exists():
                         removed_untracked.add(path)
+                    else: # FATTB14: only listed in an OMM profile
+                        omm_core.profile_remove(ci_rel_path)
             if kept:
                 self.free_in_use(path for _bak, path in kept.values())
                 try: env.shellMove(dict(kept.values()), progress.getParent())
@@ -3359,8 +3383,11 @@ class InstallersData(DataStore):
     def filterInstallables(self, installerKeys: Iterable[FName]):
         """Return the set of installable packages/projects in installerKeys -
         installerKeys must be in data or a KeyError is raised."""
+        # FATTB25: an OMM profile doesn't install into the game folder
         return {inst for k in self.ipackages(installerKeys) if
-                (inst := self[k]).has_recognized_structure}
+                (inst := self[k]).has_recognized_structure and (
+                    inst.is_active or not omm_core.profile_active() or
+                    not inst.extras_dict.get('game_dir_layout'))}
 
     def ipackages(self, installerKeys: Iterable[FName]) -> Iterable[FName]:
         """Remove markers from installerKeys."""

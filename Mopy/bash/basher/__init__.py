@@ -3737,6 +3737,10 @@ class BashFrame(WindowFrame):
         else:
             title += _('Default')
         if curr_ver := bosh.modInfos.voCurrent: title += f' [{curr_ver}]'
+        # FattPatched FATTB15: which OMM profile this window works on
+        if (prof := os.environ.get('OMM_PROFILE')) and os.path.isdir(
+                os.path.join(prof, 'Data')):
+            title += f' - OMM profile {os.path.basename(prof.rstrip(os.sep))}'
         self._native_widget.SetTitle(title)
 
     def set_status_info(self, infoTxt, field=1, show_panel=False):

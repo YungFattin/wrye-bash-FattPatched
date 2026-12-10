@@ -504,13 +504,25 @@ class Installer_GameDirLayout(CheckLink, _RefreshingLink):
         'data_folder': bush.game.mods_dir_name}
     _overrides_skips = True # look for its files in the game folder
 
+    @property
+    def link_help(self):
+        if omm_core.profile_active(): # FATTB25
+            return _('Not available in an OMM profile - the game folder '
+                     'belongs to the image.')
+        return super().link_help
+
+    def _enable(self):
+        return super()._enable() and not omm_core.profile_active()
+
     def _check(self):
-        return self._enable() and self._selected_info.extras_dict.get(
+        return super()._enable() and self._selected_info.extras_dict.get(
             'game_dir_layout', False)
 
     def Execute(self):
         if not self._selected_info.extras_dict.pop('game_dir_layout', False):
             self._selected_info.extras_dict['game_dir_layout'] = True
+        # FATTB25: what OMM chose for it, see _detect_structure
+        self._selected_info.extras_dict.pop('game_dir_root', None)
         self._selected_info._reset_cache() # its structure depends on that
         super().Execute()
 
