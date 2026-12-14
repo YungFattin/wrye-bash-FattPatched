@@ -72,12 +72,6 @@ class _AOblivionReGameInfo(AOblivionGameInfo):
         url_tip = 'https://www.nexusmods.com/oblivionremastered/mods/282'
         limit_fixer_plugins = []
 
-        @classmethod
-        def exe_path_sc(cls, bass_dirs):
-            # Skip the Steam-avoiding logic in AOblivionGameInfo.Se
-            ##: Revisit all this in #703
-            return super(AOblivionGameInfo.Se, cls).exe_path_sc(bass_dirs)
-
     class Ge(GameInfo.Ge):
         pass
 
