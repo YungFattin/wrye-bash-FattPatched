@@ -138,6 +138,13 @@ class GOGNehrimGameInfo(GOGMixin, _ANehrimGameInfo):
 
 class SteamNehrimGameInfo(SteamMixin, _ANehrimGameInfo):
     """GameInfo override for the Steam version of Nehrim."""
+    class Se(_ANehrimGameInfo.Se):
+        @classmethod
+        def exe_path_sc(cls, bass_dirs):
+            # xOBSE's loader names Oblivion to Steam, not Nehrim - start
+            # Nehrim itself
+            return None
+
     class St(_ANehrimGameInfo.St):
         steam_ids = [1014940]
 
