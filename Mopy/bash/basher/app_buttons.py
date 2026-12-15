@@ -20,6 +20,7 @@
 #  https://github.com/wrye-bash
 #
 # =============================================================================
+import os
 import shlex
 import subprocess
 import webbrowser
@@ -606,15 +607,42 @@ class TESCSButton(_ExeButton):
     def sb_click(self, *, custom_args: tuple[str, ...] = ()):
         # FattPatched: the CS does not start with DXVK - switch it off for the
         # CS and back on once every CS has closed (dxvk_switch, OMM's rules)
-        from .. import dxvk_switch
+        from .. import cse_admin, dxvk_switch
         game_dir = bass.dirs['app'].s
         self._dxvk_popen = None
+        self._declined = False
+        # FattPatched: the official CSE needs administrator rights (cse_admin)
+        self._as_admin = self._launch_path.tail == bush.game.Se.exe and \
+            cse_admin.cse_needs_admin(game_dir)
+        if self._as_admin and os.environ.get('OMM_PROFILE'):
+            # started as administrator it would not see the profile's files
+            showError(Link.Frame, _(
+                'The official Construction Set Extender needs administrator '
+                'rights, and then it cannot see this OMM profile from here. '
+                'Close Wrye Bash and start CS + OBSE for the profile in OMM.'),
+                title=self.app_name)
+            return
         switched = dxvk_switch.turn_off(game_dir)
         super().sb_click(custom_args=custom_args)
-        if switched or dxvk_switch.is_off(game_dir):
+        if self._declined: # the user told Windows No: nothing was started
+            dxvk_switch.watch(game_dir, started=False)
+        elif switched or dxvk_switch.is_off(game_dir):
             # popen None (elevated launch / launch failed): the watcher waits
             # for any CS to appear, then for it to close
             dxvk_switch.watch(game_dir, self._dxvk_popen)
+
+    def launch_app(self, exe_path, exe_args):
+        from ..cse_admin import ERROR_CANCELLED
+        try:
+            if self._as_admin:
+                os.startfile(exe_path.s, 'runas', join_launcher_args(exe_args),
+                             (self.start_in or exe_path.head).s, 1)
+            else:
+                super().launch_app(exe_path, exe_args)
+        except OSError as e:
+            if getattr(e, 'winerror', None) != ERROR_CANCELLED: raise
+            deprint('CS not started: administrator rights were declined')
+            self._declined = True
 
     def _run_exe(self, exe_path, exe_args):
         popen = super()._run_exe(exe_path, exe_args)
