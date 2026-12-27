@@ -357,8 +357,7 @@ class PCFaces(object):
         raceRef,hairRef = struct_unpack(u'2I', data[namePos-22:namePos-14])
         if hairRef != 0: return False
         raceForm = raceRef and saveFile.fids[raceRef]
-        gender, = struct_unpack(u'B', data[namePos-2])
-        if gender:
+        if data[namePos-2]: # gender - 1 is female
             hairForm = bush.game.raceHairFemale.get(raceForm,0x1da83)
         else:
             hairForm = bush.game.raceHairMale.get(raceForm,0x90475)
