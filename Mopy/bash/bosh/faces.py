@@ -416,7 +416,8 @@ class PCFaces(object):
         npc.eid = eid
         npc.npc_flags = RecordType.sig_to_class[b'NPC_'].NpcFlags() ##: setDefault - drop this!
         npc.npc_flags.npc_female = face.gender
-        npc.npc_class = masterMap(face.npc_class,0x237a8) #--Default to Acrobat
+        npc.npc_class = masterMap(face.npc_class, #--Default to Acrobat
+                                  bush.game.master_fid(0x237a8))
         PCFaces._set_npc_attrs(npc, face, masterMap)
         #--Stats
         npc.level_offset = face.level_offset
@@ -438,7 +439,8 @@ class PCFaces(object):
     @staticmethod
     def _set_npc_attrs(npc, face, masterMap):
         npc.full = face.pcName
-        npc.setRace(masterMap(face.race, 0x00907))  #--Default to Imperial
+        npc.setRace(masterMap(face.race, #--Default to Imperial
+                              bush.game.master_fid(0x00907)))
         npc.eye = masterMap(face.eye, None)
         npc.hair = masterMap(face.hair, None)
         npc.hairLength = face.hairLength
