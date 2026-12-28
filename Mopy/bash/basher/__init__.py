@@ -2863,28 +2863,6 @@ class InstallersDetails(_SashDetailsPanel):
         """Programatically enables or disables FOMOD mode and updates the GUI
         as needed. Does not refresh, callers are responsible for that."""
         self.file_info.extras_dict[u'fomod_active'] = fomod_enabled
-        # Uncheck all sub-packages, otherwise the FOMOD files will get combined
-        # with the ones from the checked sub-packages. Store the active
-        # sub-packages and restore them if we go back to regular sub-packages
-        # mode again. This is a big fat HACK: it shouldn't be necessary to do
-        # this - fix BAIN so it isn't.
-        if fomod_enabled:
-            self.file_info.extras_dict[
-                u'fomod_prev_sub_actives'] = self.file_info.subActives[:]
-            self.set_subpackage_checkmarks(checked=False)
-        else:
-            prev_sub_actives = self.file_info.extras_dict.get(
-                u'fomod_prev_sub_actives', [])
-            # Make sure we can actually apply the stored subActives - package
-            # could have changed since we saved these
-            if prev_sub_actives and len(prev_sub_actives) == len(
-                    self.file_info.subActives):
-                self.file_info.subActives = prev_sub_actives[:]
-                # See set_subpackage_checkmarks for the off-by-one explanation
-                for i, sa_checked in enumerate(prev_sub_actives[1:]):
-                    if i >= self.gSubList.lb_get_items_count():
-                        break # Otherwise breaks for 'simple' packages w/ FOMOD
-                    self.gSubList.lb_check_at_index(i, sa_checked)
         self._update_fomod_state()
 
     def _on_fomod_checked(self, _checked): # Ignore, could be either one

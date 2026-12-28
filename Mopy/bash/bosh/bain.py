@@ -444,6 +444,11 @@ class Installer(ListInfo):
             # support multiple destinations for a single source file
             self.extras_dict['fomod_dict_v2'] = bolt.LowerDict(
                 {k: {v} for k, v in old_fm_dict.items()})
+        #734:632 the sub-packages used to be unchecked while the FOMOD was on
+        prev_actives = self.extras_dict.pop('fomod_prev_sub_actives', [])
+        if self.extras_dict.get('fomod_active') and len(prev_actives) == len(
+                self.subActives):
+            self.subActives = prev_actives
         if isinstance(self.fn_key, bytes):
             deprint(f'{repr(self.fn_key)} in Installers.dat')
             self.fn_key = self.fn_key.decode('utf-8')
