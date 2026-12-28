@@ -1223,7 +1223,7 @@ class _InstallerPackage(Installer, AFileInfo):
             elif not f0_lower in low_subname and (
                     (nfrags > 2 and frags_lower[1] in dataDirsPlus) or
                     (nfrags == 2 and valid_sub_top_ext(frags_lower[1]))):
-                low_subname[f0_lower] = full[:len(f0_lower)]
+                low_subname[f0_lower] = full.split(__os_sep, 1)[0]
                 found_bain_type = 2
                 # keep looking for a type 1 package - having a loose file or a
                 # top directory with name in dataDirsPlus will turn this into a
