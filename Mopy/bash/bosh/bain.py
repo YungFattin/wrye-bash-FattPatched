@@ -2078,8 +2078,9 @@ class InstallersData(DataStore):
         self.irefresh(False, what='N')
 
     def refresh_i(self, archives_list: list):
-        self.irefresh(RefrIn.from_added( # only uses are for archives
-            {k: {'is_proj': False} for k in archives_list}), what='I')
+        # these are in self already, with the settings of their BCF
+        self.irefresh(RefrIn({k: (self[k], {}) for k in archives_list}),
+                      what='I')
 
     def _load_dat(self, progress=None):
         progress = progress or bolt.Progress()
