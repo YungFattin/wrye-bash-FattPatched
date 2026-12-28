@@ -1179,9 +1179,8 @@ class _InstallerPackage(Installer, AFileInfo):
             for att in atts:
                 setattr(self, att, copy.copy(getattr(copy_from, att)))
 
-    def _reset_cache(self, stat_tuple=None, *, __skips_start=tuple(
-            s.replace(os_sep, '') for s in Installer._silentSkipsStart),
-            __os_sep=os_sep, **kwargs):
+    def _reset_cache(self, stat_tuple=None, *, __os_sep=os_sep,
+                     __skips_start=Installer._silentSkipsStart, **kwargs):
         """Extract file/size/crc and BAIN structure info from installer."""
         try:
             self._fs_refresh(kwargs.pop('progress', bolt.Progress()),
