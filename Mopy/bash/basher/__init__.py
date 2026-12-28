@@ -2758,6 +2758,8 @@ class InstallersDetails(_SashDetailsPanel):
     def refreshCurrent(self,installer):
         """Refreshes current item while retaining scroll positions."""
         installer.refreshDataSizeCrc()
+        if installer.extras_dict.get('game_dir_layout'): # look out of Data
+            self.file_infos.update_for_overridden_skips()
         installer.refreshStatus(self.file_infos)
         # Save scroll bar positions, because gList.RefreshUI will
         subScrollPos  = self.gSubList.lb_get_vertical_scroll_pos()
