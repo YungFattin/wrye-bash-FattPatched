@@ -957,6 +957,11 @@ class Installer(ListInfo):
                 dest = self._remap_files(dest, fileLower, rootLower, fileExt,
                     file_relative, data_sizeCrc, archiveRoot, language_lower,
                     redirect_scripts)
+                # On a drive, rooted or with a '..' - it would leave Data
+                if (os.path.splitdrive(dest)[0] or dest.startswith(os_sep) or
+                        os.pardir in dest.split(os_sep)):
+                    skipDirFilesAdd(full)
+                    continue
                 if fileExt in commonlyEditedExts:
                     ##: will track all the txt files in Docs/
                     InstallersData.track(bass.dirs['mods'].join(dest))
