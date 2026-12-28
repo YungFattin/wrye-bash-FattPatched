@@ -797,8 +797,8 @@ class Installer(ListInfo):
         hasExtraData = self.hasExtraData
         # exclude '' from active sub-packages
         activeSubs = (
-            {x for x, y in zip(self.subNames[1:], self.subActives[1:]) if y}
-            if self.is_complex_package else set())
+            {x.lower() for x, y in zip(self.subNames[1:], self.subActives[1:])
+             if y} if self.is_complex_package else set())
         data_sizeCrc = bolt.LowerDict()
         skipDirFiles = self.skipDirFiles
         skipDirFilesAdd = skipDirFiles.add
@@ -849,7 +849,7 @@ class Installer(ListInfo):
                         fileLower = file_relative.lower()
                         if fileLower.startswith(Installer._silentSkipsStart):
                             continue # skip sub-package level '--', etc
-                    if sub not in activeSubs:
+                    if sub.lower() not in activeSubs:
                         if sub == '':
                             skipDirFilesAdd(file_relative)
                         # Run a modified version of the normal checks, just
@@ -1235,13 +1235,17 @@ class _InstallerPackage(Installer, AFileInfo):
         self.bain_type = found_bain_type
         #--SubNames, SubActives
         if self.is_complex_package:
-            self.subNames = [b for a, b in dict_sort(low_subname)] # '' first
-            actives = {x for x, y in zip(self.subNames, self.subActives)
-                       if (y or x == u'')}
+            low_names = sorted(low_subname) # '' first
+            # The check marks go by name, else (renamed? BCF?) by position
+            actives = dict(zip(low_names, self.subActives)) if len(
+                low_names) == len(self.subActives) else {}
+            actives.update(zip(map(str.lower, self.subNames), self.subActives))
+            self.subNames = [low_subname[x] for x in low_names]
             if len(self.subNames) == 2: #--If only one subinstall, then make it active.
                 self.subActives = [True,True] # that's a complex/simple package
             else:
-                self.subActives = [(x in actives) for x in self.subNames]
+                self.subActives = [not x or actives.get(x, False) for x in
+                                   low_names]
         else:
             self.subNames = []
             self.subActives = []
