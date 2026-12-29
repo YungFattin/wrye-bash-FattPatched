@@ -2389,7 +2389,8 @@ class InstallersData(DataStore):
                     pass # not a mod or corrupted (we still need the crc)
                 oSize, oCrc, oDate = oldGet(rpFile) or (0, 0, 0.0)
                 lstat_size, date = (st := dirent.stat()).st_size, st.st_mtime
-                if lstat_size != oSize or date != oDate:
+                if recalculate_all_crcs or lstat_size != oSize or \
+                        date != oDate: # use dirent.path, may be a ghost
                     siz_apath_mtime[rpFile] = (lstat_size,  dirent.path, date)
                 else:
                     new_sizeCrcDate[rpFile] = (oSize, oCrc, oDate)
