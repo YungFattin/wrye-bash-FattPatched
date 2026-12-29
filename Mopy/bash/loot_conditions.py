@@ -83,6 +83,8 @@ def _process_path(file_path: str) -> Path:
             f"Illegal file path: May not specify paths that resolve to "
             f"outside the game folder.\nResolved path is {final_path}, game "
             f"folder is {final_game_folder}.", file_path)
+    if not final_path.exists() and (ghosted := final_path.ghost).is_file():
+        return ghosted
     return final_path
 
 def _iter_dir(parent_dir):
@@ -391,10 +393,10 @@ def _fn_version(file_path: str, *args: tuple[_CMP_ARG], _bosh) -> bool:
     :param file_path: The file path to check.
     :param args: The version to check against and the comparison operator to
                  use, in any order."""
-    plugin_path = _process_path(file_path)
-    if (minfos := _bosh.modInfos).check_filename(plugin_path.s):
+    plugin_fn = FName(_process_path(file_path).stail).unghost()
+    if (minfos := _bosh.modInfos).check_filename(plugin_fn):
         # Read version from the description
-        return _version_cmp(minfos.getVersion(plugin_path.stail) or '0', args)
+        return _version_cmp(minfos.getVersion(plugin_fn) or '0', args)
     # Pass the original string on, _fn_product_version processes it itself
     return _fn_product_version(file_path, *args, msg='Version query was '
         'requested, but the file is not a plugin or executable.')
