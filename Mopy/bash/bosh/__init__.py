@@ -3322,9 +3322,11 @@ class BSAInfos(_AFileInfos):
                     raise FileError(GPath(fullpath).tail,
                         f'{e.__class__.__name__}  {e.message}') from e
                 self._reset_bsa_mtime()
-                # If the BSA has a mismatched version, schedule a warning
-                if bush.game.Bsa.valid_versions and self.inspect_version() \
-                        not in bush.game.Bsa.valid_versions:
+                # If the BSA has a mismatched version, schedule a warning - not
+                # for a corrupted BSA we want to delete, that raises
+                if kwargs.get('load_cache') and bush.game.Bsa.valid_versions \
+                        and self.inspect_version() not in \
+                        bush.game.Bsa.valid_versions:
                     BSAInfos.mismatched_versions.add(self.fn_key)
                 self._check_collisions(BSAInfos)
             _key_to_attr = {'info': 'bsa_notes', 'installer': 'bsa_owner_inst'}
