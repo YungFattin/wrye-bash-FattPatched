@@ -1876,8 +1876,10 @@ class _AFileInfos(DataStore):
     def _notify_bain(self, del_set: set[Path] = frozenset(),
                      altered: set[Path] = frozenset()):
         """Note that all of these parameters need to be absolute paths!"""
-        if self._bain_notify:
-            InstallersData.notify_external(del_set, altered)
+        if self._bain_notify: # unhiding moves files from outside Data
+            data_dir = os.path.join(bass.dirs['mods'].cs, '')
+            InstallersData.notify_external(*({p for p in ps if p.cs.startswith(
+                data_dir)} for ps in (del_set, altered)))
 
     def _load_dat(self, progress=None):
         """Load pickled data for mods, saves, inis and bsas."""
