@@ -2564,8 +2564,8 @@ class ModInfos(_AFileInfos):
             return self.plugin_inis # empty FNDict
         # First, check the Data folder for INIs present in it. Order does not
         # matter, we will only use this to look up existence
-        present_inis = {i for i in os.listdir(data_folder_path) if
-                        i.lower().endswith('.ini')}
+        present_inis = {low for i in os.listdir(data_folder_path) if
+                        (low := i.lower()).endswith('.ini')}
         # Determine which INIs are active based on LO. Order now matters
         active_inis = [i for m in load_order.cached_active_tuple() if
                        (i := self[m].get_ini_name()).lower() in present_inis]
