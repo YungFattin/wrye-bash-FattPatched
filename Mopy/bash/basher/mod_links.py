@@ -1375,9 +1375,10 @@ class _CopyToLink(EnabledLink):
                     existing.makeBackup()
                     setmtimes[new_fn] = existing.ftime
                 excl = {'crc', 'mergeInfo'} if add_flags else {}
-                if inf := ds.get_update_info(curName, exclude={*excl,
-                        'bp_split_parent', 'installer'}, copy_from=minfo):
-                    ren_args.append((inf, new_fn, ds.store_dir))
+                if inf := ds.get_update_info(minfo.abs_path, copy_from=minfo,
+                        exclude={*excl, 'bp_split_parent', 'installer'}):
+                    ren_args.append((inf, new_fn, existing.info_dir if existing
+                                     else ds.store_dir))
                     mod_flags[new_fn] = add_flags
                     if new_fn not in setmtimes: # else it is in the load order
                         mod_previous[new_fn] = curName

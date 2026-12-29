@@ -1677,7 +1677,7 @@ class DataStore(DataDict):
     def delete_op(self, info_keys, *, recycle=True, do_refr=True, _filter=True):
         """Deletes member file(s)."""
         # for _AFileInfos k may correspond to a corrupted file - create an info
-        finfos = [v or self.factory(self.store_dir.join(k)) for k, v in
+        finfos = [v or self.factory(self.corrupted[k].abs_path) for k, v in
             self.filter_essential(info_keys).items()] if _filter else info_keys
         renpaths = chain.from_iterable(inf.get_rename_paths(
             inf.fn_key, None, True) for inf in finfos)
