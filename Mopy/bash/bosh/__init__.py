@@ -1745,11 +1745,12 @@ class DataStore(DataDict):
         for inf, (rename_paths, new_name, infdir) in paths_per_file.items():
             set_ghost = (ap := getattr(inf, 'abs_path', None)) and \
                 all_rename_paths[ap].cext == '.ghost'
-            rd_ren |= RefrData(renames={(old_key := inf.fn_key): new_name},
+            old_key = inf.fn_key
+            rpaths = inf.set_path_keys(new_name, infodir=infdir)
+            rd_ren |= RefrData(renames={old_key: new_name},
                 to_del={old_key} if not copy_inf and self.pop(
                     old_key, None) else set(), # pop if not unhiding/restoring
-                # lastly set the new info abspath/key
-                ren_paths=inf.set_path_keys(new_name, infodir=infdir))
+                ren_paths={} if copy_inf else rpaths) # copies leave the source
             add_to_store = not rename_paths or inf.info_dir == self.store_dir
             if add_to_store: # add the info (or marker info) to the store
                 kws = {'redraw' if new_name in self else 'to_add': {new_name}}
