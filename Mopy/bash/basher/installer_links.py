@@ -572,6 +572,7 @@ class Installer_Install(Installer_Op, _NoMarkerLink):
         # No error occurred and we didn't cancel or skip, but let RefreshUI run
         # first so it can update checkbox colors
         self._warn_nothing_installed()
+        self._warn_shared_executables()
         self._warn_mismatched_ini_tweaks_created(new_tweaks)
 
     def _perform_action(self, **kwargs):
@@ -591,6 +592,16 @@ class Installer_Install(Installer_Op, _NoMarkerLink):
                     'existing INI was different than what BAIN installed:') + \
                 '\n' + '\n'.join([f' * {x.stail}\n' for (x, y) in new_tweaks])
             self._showInfo(msg, title=_('INI Tweaks'))
+
+    def _warn_shared_executables(self):
+        """ENB and DXVK both come with a d3d9.dll - only one can be used."""
+        if shared := self.idata.shared_executables(self._installables):
+            msg = _('More than one installed package has its own version of '
+                    'these files in the game folder. The one of the last '
+                    'package is used:') + '\n\n' + '\n'.join(
+                f' * {os.path.basename(exe)}: {", ".join(map(str, packs))}'
+                for exe, packs in shared.items())
+            self._showWarning(msg, title=_('Game Folder'))
 
     def _warn_nothing_installed(self):
         # Note we have to skip active FOMODs, otherwise install commands

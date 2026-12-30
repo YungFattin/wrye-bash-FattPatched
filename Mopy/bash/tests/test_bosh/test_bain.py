@@ -208,6 +208,55 @@ def test_uninstall_all(monkeypatch):
     idata.bain_uninstall(None, progress=bolt.Progress(), rui_data={})
     assert not any(p.is_active for p in packages)
 
+def test_mod_name(monkeypatch):
+    """All versions of a mod have the same name - that is what we keep the
+    files the user edited under."""
+    _init_bain(monkeypatch)
+    for mod_name, packages in {
+        'some enb': ('Some ENB', 'Some ENB v1.2', 'some enb-12345-1-2',
+                     'Some ENB 1.2-12345-1-2-1754586161'),
+        '4gb patch': ('4GB Patch',), '2-1': ('2-1',)}.items():
+        for package in packages:
+            assert _Package(package, 0, []).mod_name == mod_name
+
+def test_game_dir_edited(monkeypatch):
+    """Uninstalling a package keeps the files of it the user edited in the
+    game folder and puts back what was there before - executables stay. The
+    settings go back to the next version of the package."""
+    _init_bain(monkeypatch)
+    with TempDir() as tempdir:
+        app = GPath(os.path.realpath(tempdir)).join('Game')
+        monkeypatch.setitem(bass.dirs, 'app', app)
+        monkeypatch.setitem(bass.dirs, 'mods', mods := app.join(
+            *bush.game.mods_dir_path))
+        monkeypatch.setitem(bass.dirs, 'bainData', app.head.join('Bash'))
+        os.makedirs(mods)
+        def _write(path, text):
+            os.makedirs(path.head, exist_ok=True)
+            with open(path, 'w') as out: out.write(text)
+        ini, dll = app.join('enb.ini'), app.join('d3d11.dll')
+        packages = [_Package(f'Some ENB {v}', v, ['enb.ini', 'd3d11.dll'],
+                             game_dir_layout=True) for v in (1, 2)]
+        packages[1].is_active = False
+        idata = InstallersData.__new__(InstallersData) # skip the init
+        DataDict.__init__(idata, {p.fn_key: p for p in packages})
+        idata.data_sizeCrcDate = LowerDict()
+        monkeypatch.setattr(idata, 'refreshTracked', lambda: None, False)
+        monkeypatch.setattr(idata, 'refresh_ns', lambda: None, False)
+        _write(ini, 'edited')
+        _write(dll, 'game update')
+        _write(idata.game_dir_backup(ini), 'original')
+        idata.bain_uninstall([packages[0]], progress=bolt.Progress(),
+                             rui_data={})
+        with open(ini) as ins: assert ins.read() == 'original'
+        with open(dll) as ins: assert ins.read() == 'game update'
+        assert not idata.game_dir_backup(ini).exists()
+        # what the next version installs is replaced by what the user had
+        _write(ini, 'default')
+        assert idata.restore_edited(ini, packages[1])
+        with open(ini) as ins: assert ins.read() == 'edited'
+        assert not idata.restore_edited(ini, packages[1]) # that was it
+
 def test_sub_active(monkeypatch):
     """The check marks stay with their sub-packages when others come and go -
     and are stored as the two lists that older versions read."""

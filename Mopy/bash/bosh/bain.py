@@ -55,6 +55,13 @@ from ..wbtemp import TempFile, cleanup_temp_dir, new_temp_dir
 os_sep = os.path.sep ##: track
 _out_of_data = f'{os.pardir}{os_sep}' # the start of the paths that leave Data
 _bain_image_exts = {*common_image_exts, '.webp'}
+# Files a running program holds are renamed to that, in the game folder
+_in_use_ext = '.wb-in-use'
+# Settings we give back to a package when it is installed again
+_settings_exts = {'.ini', '.cfg', '.conf', '.toml'}
+# What tells the versions of a mod apart - cut off to get the mod
+_re_mod_version = re.compile(
+    r'(?:-\d+(?:-\w+)*-\d{9,}|-\d{3,}(?:-\w+)*)?[ _.-]*(?:v?\d[\w.-]*)?$', re.I)
 
 _fnames = Iterable[FName] | None
 
@@ -1237,6 +1244,13 @@ class _InstallerPackage(Installer, AFileInfo):
         """
         raise NotImplementedError
 
+    @property
+    def mod_name(self):
+        """The name of the mod in lower case, the same for all its versions."""
+        pack_name = (self.fn_key.fn_body if self.file_exts else
+                     str(self.fn_key)).lower()
+        return _re_mod_version.sub('', pack_name).strip(' ._-') or pack_name
+
     #--ABSTRACT ---------------------------------------------------------------
     def install(self, destFiles: set[CIstr], progress, *, rui_data,
                 uninstalled=(), **kwargs):
@@ -1282,9 +1296,11 @@ class _InstallerPackage(Installer, AFileInfo):
                         pass # we have it
                     elif owners and (dest_path.cext not in
                                      self._executables_ext):
-                        # The user edited the file of that package
-                        env.copy_to(dest_path, idata.game_dir_edited(
-                            dest_path, owners[-1]))
+                        # The user edited the file of that package. It gets it
+                        # back when it is installed again - not if the user
+                        # is installing that same package over it
+                        idata.keep_edited(dest_path, owners[-1],
+                                          set_aside=owners[-1] is self)
                     else: # was there first, or a game update replaced it
                         if kept: # may be the original, set it aside
                             env.move_to(bak,
@@ -1294,13 +1310,22 @@ class _InstallerPackage(Installer, AFileInfo):
             sources_dests[srcDirJoin(src)].add(dest_path)
             subprogressPlus()
         #--Now Move
+        in_use = idata.free_in_use(dp for _s, _c, dp in
+                                   data_sizeCrcDate_update.values())
         try:
             if data_sizeCrcDate_update:
                 fs_operation = env.shellMove if unpackDir else env.shellCopy
                 fs_operation(sources_dests, progress.getParent())
         finally: # clean up unpack dir if we're an archive
+            idata.put_back_in_use(in_use) # those we did not replace
             if unpackDir:
                 cleanup_temp_dir(unpackDir)
+        #--Give back what the user had edited, except on installing the package
+        # over itself or (re)installing files that are missing
+        edited = {} if self.is_active and not uninstalled else {
+            dest: dest_path for dest, (_s, _c, dest_path) in
+            data_sizeCrcDate_update.items() if dest.startswith(_out_of_data)
+            and idata.restore_edited(dest_path, self)}
         #--Update Installers data
         idata_data_scd = idata.data_sizeCrcDate
         from ..bosh import modInfos
@@ -1315,6 +1340,9 @@ class _InstallerPackage(Installer, AFileInfo):
                                'mergeInfo': None})
                 rui_data[st] |= RefrIn.from_tabled_infos(st, **rin)
             idata_data_scd[dest] = (s, c, d)
+        if edited: # drop what we just cached, size and date may be the same
+            for dest in edited: idata_data_scd.pop(dest)
+            idata.update_data_SizeCrcDate({*edited})
 
     def _install_source_args(self, dest_src, progress):
         raise NotImplementedError
@@ -1861,6 +1889,7 @@ def _bain_op(func):
         kwargs['removed_tracked'] = removed_tracked = {s: set() for s in
                                                        data_tracking_stores()}
         kwargs['removed_untracked'] = removed_untracked = set()
+        self.delete_in_use()
         # The Data scan won't see a game update - have a look at those files
         self.update_data_SizeCrcDate({ci for ci in (*self.data_sizeCrcDate,
             *self.overridden_skips) if ci.startswith(_out_of_data)})
@@ -1872,8 +1901,14 @@ def _bain_op(func):
                 if removed_untracked:
                     par = p.getParent() if isinstance(p := kwargs['progress'],
                                                       bolt.Progress) else None
-                    env.shellDelete(self._determineEmptyDirs( # pass a copy in
-                        {*removed_untracked}), parent=par)
+                    empty_dirs = self._determineEmptyDirs( # pass a copy in
+                        {*removed_untracked})
+                    # after that, as it looks at what the folders contain
+                    in_use = self.free_in_use(removed_untracked)
+                    try: env.shellDelete(empty_dirs, parent=par)
+                    except (CancelError, SkipError):
+                        self.put_back_in_use(in_use)
+                        raise
                 # Delegate deletion of files that data stores care about to
                 # those data stores
                 for store, removed_files in removed_tracked.items():
@@ -2408,6 +2443,7 @@ class InstallersData(DataStore):
         Installer.calc_crcs(siz_apath_mtime, dirname, new_sizeCrcDate,
                             progress)
         self.data_sizeCrcDate = new_sizeCrcDate
+        self.delete_in_use()
         # Have a look at those, too, using what we know of them as a cache
         if not recalculate_all_crcs:
             new_sizeCrcDate.update(out_of_data)
@@ -2542,11 +2578,99 @@ class InstallersData(DataStore):
     @staticmethod
     def game_dir_edited(game_dir_path, installer):
         """Return the path we keep the file of that package at, as the user
-        edited it - with its crc, so we never overwrite an older one."""
-        kept = bass.dirs['bainData'].join('Game Folder Edited',
-            f'{installer.fn_key}', game_dir_path.relpath(bass.dirs['app']))
-        return kept.head.join(
-            f'{kept.sbody} {game_dir_path.crc:08X}{kept.ext}')
+        edited it - the same for all versions of the mod."""
+        return bass.dirs['bainData'].join('Game Folder Edited',
+            installer.mod_name, game_dir_path.relpath(bass.dirs['app']))
+
+    def keep_edited(self, game_dir_path, installer, *, set_aside=False):
+        """Copy the edited file of installer to where we keep those. With
+        set_aside the copy gets the crc in its name: it is for the user only,
+        we don't give it back."""
+        kept = self.game_dir_edited(game_dir_path, installer)
+        if set_aside:
+            kept = f'{kept.sroot} {game_dir_path.crc:08X}{kept.ext}'
+        env.copy_to(game_dir_path, kept)
+
+    def restore_edited(self, game_dir_path, installer):
+        """Put the settings the user had edited back over the ones installer
+        just installed. Return True if there were any."""
+        if game_dir_path.cext not in _settings_exts or not (
+                kept := self.game_dir_edited(game_dir_path, installer)
+                ).is_file():
+            return False
+        env.move_to(kept, game_dir_path)
+        return True
+
+    @staticmethod
+    def free_in_use(dest_paths):
+        """Windows won't overwrite or delete a binary that a running program
+        uses, but we may rename it. Move those out of the way, to the game
+        folder - see delete_in_use. Return a dict of their new paths -> the
+        ones they had."""
+        moved = {}
+        if env.os_name != 'nt': return moved
+        for dest_path in dest_paths:
+            if (dest_path.cext not in Installer._executables_ext or
+                    not dest_path.is_file()):
+                continue
+            try:
+                with dest_path.open('r+b'): continue # not in use
+            except OSError:
+                pass # in use, read only or we lack the permission
+            in_use = bass.dirs['app'].join(dest_path.stail)
+            dex = 0
+            while (renamed := f'{in_use}.{dex}{_in_use_ext}') and \
+                    os.path.exists(renamed):
+                dex += 1
+            try:
+                os.rename(dest_path, renamed)
+                moved[renamed] = dest_path
+            except OSError: # let the file operation tell the user
+                deprint(f'{dest_path} is in use and cannot be renamed',
+                        traceback=True)
+        return moved
+
+    @staticmethod
+    def put_back_in_use(moved):
+        """The file operation was canceled or failed: give the files
+        free_in_use moved their name back, if nothing took it."""
+        for renamed, dest_path in moved.items():
+            if not dest_path.exists():
+                try:
+                    os.rename(renamed, dest_path)
+                except OSError:
+                    deprint(f'{renamed} cannot be renamed back to '
+                            f'{dest_path}', traceback=True)
+
+    @staticmethod
+    def delete_in_use():
+        """Delete the files free_in_use moved, once no program uses them."""
+        if env.os_name != 'nt': return
+        try:
+            dirents = [*os.scandir(bass.dirs['app'])]
+        except OSError:
+            return
+        for dirent in dirents:
+            if dirent.name.endswith(_in_use_ext) and dirent.is_file():
+                try:
+                    GPath_no_norm(dirent.path).remove()
+                except OSError:
+                    pass # still in use
+
+    def shared_executables(self, installers):
+        """Return the executables that installers put in the game folder and
+        another active package has a different version of, as a dict of their
+        paths -> the packages in install order - the last one's is used."""
+        exes = {ci for inst in installers for ci in inst.ci_dest_sizeCrc if
+                ci.startswith(_out_of_data) and
+                os.path.splitext(ci)[1].lower() in Installer._executables_ext}
+        active = [inst for inst in self.sorted_values() if inst.is_active]
+        shared = {}
+        for ci in sorted(exes):
+            packs = [i for i in active if ci in i.ci_dest_sizeCrc]
+            if len({i.ci_dest_sizeCrc[ci] for i in packs}) > 1:
+                shared[ci] = packs
+        return shared
 
     @staticmethod
     def track(abspath):
@@ -2621,6 +2745,8 @@ class InstallersData(DataStore):
             if not iniInfos.check_filename(relPath) or \
                     os.path.split(relPath)[0].lower() == 'ini tweaks':
                 continue # don't create ini tweaks for overridden ini tweaks...
+            if relPath.startswith(_out_of_data):
+                continue # we keep the edited ones of those, see keep_edited
             try:
                 if self.data_sizeCrcDate[relPath][1] == \
                         installer.ci_dest_sizeCrc[relPath][1]:
@@ -2800,6 +2926,7 @@ class InstallersData(DataStore):
         #  removed.
         masked = set()
         removes = set()
+        anneal = bass.settings[u'bash.installers.autoAnneal']
         #--March through packages in reverse order...
         restores = bolt.LowerDict()
         for installer in self.sorted_values(reverse=True):
@@ -2809,8 +2936,10 @@ class InstallersData(DataStore):
                 for data_sizeCrc in (installer.ci_dest_sizeCrc,installer.dirty_sizeCrc):
                     for ci_file, sizeCrc in data_sizeCrc.items():
                         try:
-                            if ci_file not in masked and self.data_sizeCrcDate[
-                                    ci_file][:2] == sizeCrc:
+                            if ci_file not in masked and (
+                                self.data_sizeCrcDate[ci_file][:2] == sizeCrc
+                                or self._remove_edited(ci_file, installer,
+                                                       anneal)):
                                 removes.add(ci_file)
                         except KeyError:
                             pass
@@ -2818,9 +2947,36 @@ class InstallersData(DataStore):
             #  And/or may block later uninstalls.
             elif installer.is_active:
                 masked |= self.__restore(installer, removes, restores, **kwargs)
-        anneal = bass.settings[u'bash.installers.autoAnneal']
         self._remove_restore(removes, restores, anneal, **kwargs,
                              uninstalled=unArchives)
+
+    def _remove_edited(self, ci_file, installer, anneal):
+        """Uninstalling installer: if the user edited that file of it in the
+        game folder, move it to where we keep those and return True, so what
+        was there before goes back. Leave executables alone, a game update
+        replaces those."""
+        if not ci_file.startswith(_out_of_data) or os.path.splitext(ci_file)[
+                1].lower() in Installer._executables_ext:
+            return False
+        in_data = self.data_sizeCrcDate[ci_file][:2]
+        others = [p for p in self.values() if p is not installer and
+                  ci_file in p.ci_dest_sizeCrc]
+        if any(in_data == p.ci_dest_sizeCrc[ci_file] for p in others) or (
+                not anneal and any(p.is_active for p in others)):
+            return False # not edited, or no one will restore it
+        path = bass.dirs['mods'].join(ci_file)
+        if (bak := self.game_dir_backup(path)).exists() and (
+                bak.psize, bak.crc) == in_data:
+            return True # the user put the original back - no need to keep it
+        try:
+            env.move_to(path, self.game_dir_edited(path, installer))
+        except (OSError, StateError):
+            deprint(f'{path} was edited and cannot be moved', traceback=True)
+            return False
+        del self.data_sizeCrcDate[ci_file]
+        # drop its folder, if empty - never the game folder, it has the game
+        path.head.removedirs(raise_error=False)
+        return True
 
     def _remove_restore(self, removes, restores, anneal=True, *, progress,
                         removed_tracked, removed_untracked, **kwargs):
@@ -2841,6 +2997,7 @@ class InstallersData(DataStore):
                     elif path.exists():
                         removed_untracked.add(path)
             if kept:
+                self.free_in_use(path for _bak, path in kept.values())
                 try: env.shellMove(dict(kept.values()), progress.getParent())
                 finally: # some may be back even if the user skipped others
                     self.update_data_SizeCrcDate({*kept})
