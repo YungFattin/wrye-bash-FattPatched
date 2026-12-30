@@ -1268,19 +1268,24 @@ class _InstallerPackage(Installer, AFileInfo):
             else:
                 dest_path = join_data_dir(dest)
                 # Keep what we overwrite in the game folder, for uninstall to
-                # put it back - unless a package put it there. We keep the
-                # first copy while a package is installed over it (edited?),
-                # except for executables: a game update replaced those
+                # put it back - unless a package put it there
                 if dest.startswith(_out_of_data) and dest_path.is_file():
                     bak = idata.game_dir_backup(dest_path)
                     kept = bak.exists() and (bak.psize, bak.crc)
-                    installed = [pkg.ci_dest_sizeCrc.get(dest) for pkg in idata
-                        .values() if pkg.is_active or pkg in uninstalled]
-                    edited = any(installed) and kept and (
-                        dest_path.cext not in self._executables_ext)
-                    if not edited and idata.data_sizeCrcDate.get(dest, ())[
-                            :2] not in ((dest_size, crc), kept, *installed, *(
+                    owners = [pkg for pkg in idata.sorted_values() if (
+                        pkg.is_active or pkg in uninstalled) and
+                              dest in pkg.ci_dest_sizeCrc]
+                    if idata.data_sizeCrcDate.get(dest, ())[:2] in (
+                            (dest_size, crc), kept, *(
+                            p.ci_dest_sizeCrc[dest] for p in owners), *(
                             p.dirty_sizeCrc.get(dest) for p in idata.values())):
+                        pass # we have it
+                    elif owners and (dest_path.cext not in
+                                     self._executables_ext):
+                        # The user edited the file of that package
+                        env.copy_to(dest_path, idata.game_dir_edited(
+                            dest_path, owners[-1]))
+                    else: # was there first, or a game update replaced it
                         if kept: # may be the original, set it aside
                             env.move_to(bak,
                                 f'{bak.sroot} {kept[1]:08X}{bak.ext}')
@@ -2394,13 +2399,22 @@ class InstallersData(DataStore):
             new_sizeCrcDate = plugins_scd # already calculated in fullRefresh +ghosts
         else:
             new_sizeCrcDate.update(plugins_scd)
-        change = bool(siz_apath_mtime) or (
-                    len(new_sizeCrcDate) != len(self.data_sizeCrcDate))
+        # We won't find the files we know outside the Data folder
+        out_of_data = {k: v for k, v in self.data_sizeCrcDate.items() if
+                       k.startswith(_out_of_data)}
+        change = bool(siz_apath_mtime) or len(new_sizeCrcDate) != len(
+            self.data_sizeCrcDate) - len(out_of_data)
         #--Update crcs?
         Installer.calc_crcs(siz_apath_mtime, dirname, new_sizeCrcDate,
                             progress)
         self.data_sizeCrcDate = new_sizeCrcDate
+        # Have a look at those, too, using what we know of them as a cache
+        if not recalculate_all_crcs:
+            new_sizeCrcDate.update(out_of_data)
+        self.update_data_SizeCrcDate({*out_of_data})
         self.update_for_overridden_skips(progress=progress) #after final_update
+        change |= out_of_data != {k: v for k, v in
+            self.data_sizeCrcDate.items() if k.startswith(_out_of_data)}
         #--Done
         return change
 
@@ -2524,6 +2538,15 @@ class InstallersData(DataStore):
         """Return the path we keep the file a package overwrote at."""
         return bass.dirs['bainData'].join('Game Folder Backup',
             game_dir_path.relpath(bass.dirs['app']))
+
+    @staticmethod
+    def game_dir_edited(game_dir_path, installer):
+        """Return the path we keep the file of that package at, as the user
+        edited it - with its crc, so we never overwrite an older one."""
+        kept = bass.dirs['bainData'].join('Game Folder Edited',
+            f'{installer.fn_key}', game_dir_path.relpath(bass.dirs['app']))
+        return kept.head.join(
+            f'{kept.sbody} {game_dir_path.crc:08X}{kept.ext}')
 
     @staticmethod
     def track(abspath):
